@@ -171,6 +171,10 @@ Attributes use kebab-case (`show-reasoning="false"`), `data-*` on the script tag
 | `allowAgentSwitch` | `true` | Agent picker when the backend allows several |
 | `persist` | `true` | Keep the conversation across page loads |
 | `open`, `hideBranding`, `width`, `height`, `zIndex` | | |
+| `brandingHref` | `https://dewee.sh/` | Where the "Powered by dewee" badge links. Must be an `https:` URL on `dewee.sh` or `www.dewee.sh`; anything else falls back to the default |
+| `utmSource` | `webchat` | `utm_source` of the badge link (`utm_medium` is always `widget`) |
+| `blueprintSlug` | | Adds `blueprint=<slug>` to the badge link, for embeds that demo a blueprint |
+| `brandingCta` | | `remix` or `try`: adds a localized call to action after the badge ("Powered by dewee · Remix this workflow") |
 | `actions`, `confirm`, `getPageContext` | | [Page actions](#agent-page-actions) (JS/props only) |
 | `maxActionRounds` | `5` | Automatic action turns per visitor message |
 | `actionTimeoutMs` | `30000` | Per-handler timeout |

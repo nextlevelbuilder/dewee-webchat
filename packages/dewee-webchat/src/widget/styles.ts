@@ -336,6 +336,7 @@ textarea::placeholder { color: var(--dw-muted); }
 .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 7px; font-size: 11px; color: var(--dw-muted); }
 .foot a { color: inherit; text-decoration: none; font-weight: 600; }
 .foot a:hover { color: var(--dw-accent); }
+.foot .brand-more[hidden] { display: none; }
 .challenge:empty { display: none; }
 .challenge { display: flex; justify-content: center; padding: 8px 0; }
 /* iOS zooms into any focused field under 16px; keep touch-device fields at 16px. */

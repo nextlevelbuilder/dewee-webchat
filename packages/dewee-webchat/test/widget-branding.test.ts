@@ -145,9 +145,9 @@ describe("badge in <dewee-chat>", () => {
 
   it.each([
     ["en", "remix", "Powered by dewee · Remix this workflow"],
-    ["en", "try", "Powered by dewee · Try it free"],
+    ["en", "try", "Powered by dewee · Try it yourself"],
     ["vi", "remix", "Vận hành bởi dewee · Tùy biến quy trình này"],
-    ["vi", "try", "Vận hành bởi dewee · Dùng thử miễn phí"],
+    ["vi", "try", "Vận hành bởi dewee · Tự mình dùng thử"],
   ])("shows the %s %s call to action", (locale, kind, text) => {
     const el = mount({ locale, "branding-cta": kind, "blueprint-slug": "support-desk" });
     expect(shownText(el)).toBe(text);

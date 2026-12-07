@@ -37,13 +37,41 @@ export function parseCredentialRequest(raw: unknown, expectedAgent: string): Cre
     target: { type: target.type, mode: target.mode }, fields, expires_at: v.expires_at, agent_key: expectedAgent, completion: "hosted", resumable: v.resumable };
 }
 
-/** The one-time link is accepted only at a host configured by the integrator. */
+const OPEN_PATH = "/credential-requests/open";
+
+/**
+ * Origin and token of a hosted-form link. The whole normalized URL must be the origin, the open
+ * route and exactly one `?token=` or `#token=`: parsed parts alone would let `open?#token=` or
+ * `open?token=…#` through, because an empty query or fragment reads as absent.
+ */
+function handoffLink(raw: string): { origin: string; token: string; href: string } | null {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || url.username || url.password || url.pathname !== OPEN_PATH) return null;
+    const tail = /^[?#]token=([A-Za-z0-9_-]{43})$/.exec(url.href.slice(url.origin.length + OPEN_PATH.length));
+    return tail ? { origin: url.origin, token: tail[1], href: url.href } : null;
+  } catch { return null; }
+}
+
+/**
+ * The one-time link is accepted only at a host configured by the integrator. The token may ride in
+ * the query (`?token=`) or the fragment (`#token=`), never both and with no other parameter. The
+ * link is returned in the form it arrived in, so a backend never hands an older widget a shape it
+ * would refuse.
+ */
 export function parseCredentialHandoff(raw: unknown, expectedId: string, trustedOrigin: string): CredentialHandoff | null {
   const v = record(raw);
   if (!v || v.credential_request_id !== expectedId || !text(v.url, 4096) || !date(v.expires_at) || Date.parse(v.expires_at) <= Date.now()) return null;
-  try {
-    const url = new URL(v.url);
-    if (url.protocol !== "https:" || url.origin !== trustedOrigin || url.username || url.password || url.hash || url.pathname !== "/credential-requests/open" || !/^\?token=[A-Za-z0-9_-]{43}$/.test(url.search)) return null;
-    return { credential_request_id: expectedId, url: url.href, expires_at: v.expires_at };
-  } catch { return null; }
+  const link = handoffLink(v.url);
+  return link && link.origin === trustedOrigin ? { credential_request_id: expectedId, url: link.href, expires_at: v.expires_at } : null;
+}
+
+/**
+ * The address the browser opens for a validated handoff: always the fragment form. A browser never
+ * sends a fragment to a server, so the token cannot reach an access log on the form's host, which
+ * the first request line of a `?token=` link can.
+ */
+export function credentialHandoffPopupUrl(handoff: CredentialHandoff): string | null {
+  const link = handoffLink(handoff.url);
+  return link ? `${link.origin}${OPEN_PATH}#token=${link.token}` : null;
 }

@@ -378,6 +378,18 @@ must use the configured HTTPS origin and the Dewee hosted-form route. It contain
 do not log, cache, publish, or add it to chat messages. The hosted form independently requires a
 workspace approval administrator.
 
+The URL is `{formOrigin}/credential-requests/open` followed by exactly one of `?token=<43 characters>`
+or `#token=<43 characters>`. A URL with both, with any other query or fragment parameter, or with an
+empty `?` or `#` is refused (`502 credential_request_unavailable`). The TypeScript and PHP backends
+return the URL in the form the control plane sent it, so a widget that only knows the query form keeps
+working. The widget always opens the fragment form and converts a `?token=` link itself before it
+navigates the popup: a browser never sends a fragment to a server, so the token reaches no CDN,
+reverse-proxy or Worker access log on the form's host, and the popup URL carries no query string.
+
+**Hosted form version.** The fragment form needs a Dewee control plane at `formOrigin` of **v3.62.0**
+or later. An older one answers a `#token=` link with "Open the link from your chat"; upgrade it before
+serving a widget that opens the fragment form, or pin the previous widget version until then.
+
 When the Gateway and CCP advertise `member_link_proof`, the widget exposes **Link workspace
 account**. The member starts a link under My linked accounts in their workspace, enters its
 one-time code in the widget's separate form, then returns to the workspace to confirm. The

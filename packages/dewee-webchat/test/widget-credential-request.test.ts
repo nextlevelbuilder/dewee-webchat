@@ -8,7 +8,7 @@ const card = () => ({id,schema_version:"webchat-credential-request.v1",status:"p
 beforeAll(() => defineDeweeChat());
 afterEach(() => {document.body.replaceChildren(); localStorage.clear(); sessionStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers();});
 
-function backend() {
+function backend(handoffUrl = `https://app.example/credential-requests/open?token=${secret}`) {
   let statusCalls = 0;
   const json=(v:unknown)=>new Response(JSON.stringify(v),{headers:{"content-type":"application/json"}});
   const calls:Array<{path:string,body:any}>=[];
@@ -17,7 +17,7 @@ function backend() {
     if(path.endsWith("/config")) return json({identity:true,credentialFormOrigin:"https://app.example",agents:[{id:"support"}],defaultAgent:"support",maxMessageLength:4000});
     if(path.endsWith("/session")) return json({visitorId:"visitor1",token:"visitor-token",verified:true,expiresAt:Date.now()+3600000});
     if(path.endsWith("/history")) return json({messages:[],credentialRequests:[card()]});
-    if(path.endsWith("/credential-request-handoff")) return json({credential_request_id:id,url:`https://app.example/credential-requests/open?token=${secret}`,expires_at:new Date(Date.now()+600000).toISOString()});
+    if(path.endsWith("/credential-request-handoff")) return json({credential_request_id:id,url:handoffUrl,expires_at:new Date(Date.now()+600000).toISOString()});
     if(path.endsWith("/credential-request")) { statusCalls++; return json({credentialRequest:{...card(),status:statusCalls===1?"applying":"resolved",resumable:statusCalls>1}}); }
     if(path.endsWith("/credential-request-cancel")) return json({credentialRequest:{...card(),status:"cancelled"}});
     if(path.endsWith("/chat")) return new Response(`data: ${JSON.stringify({type:"credential_request",credentialRequest:card()})}\n\ndata: ${JSON.stringify({type:"done",content:"Done"})}\n\n`,{headers:{"content-type":"text/event-stream"}});
@@ -37,7 +37,8 @@ describe.each(["inline","floating"])("credential card in %s mode", mode=>{
     vi.useFakeTimers();
     const button=el.shadowRoot!.querySelector<HTMLButtonElement>(".credential-actions button")!; button.click();
     await vi.advanceTimersByTimeAsync(0);
-    expect(popup.opener).toBeNull(); expect(popup.location.replace).toHaveBeenCalledWith(`https://app.example/credential-requests/open?token=${secret}`);
+    expect(popup.opener).toBeNull(); expect(popup.location.replace).toHaveBeenCalledWith(`https://app.example/credential-requests/open#token=${secret}`);
+    expect(new URL(popup.location.replace.mock.calls[0][0]).search).toBe("");
     expect(el.shadowRoot!.textContent).not.toContain(secret); expect(document.body.innerHTML).not.toContain(secret);
     expect(JSON.stringify({...localStorage,...sessionStorage})).not.toContain(secret);
     await vi.advanceTimersByTimeAsync(4000); expect(el.shadowRoot!.textContent).toContain("Processing");
@@ -46,6 +47,31 @@ describe.each(["inline","floating"])("credential card in %s mode", mode=>{
     expect(calls.filter(x=>x.path.endsWith("/credential-request"))).toHaveLength(2);
     el.newConversation(); expect(popup.close).toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+async function openPopup(handoffUrl: string) {
+  backend(handoffUrl); const el=await mount("inline");
+  const popup={closed:false,opener:window,document:document.implementation.createHTMLDocument("handoff"),location:{replace:vi.fn()},close:vi.fn()};
+  vi.spyOn(window,"open").mockReturnValue(popup as unknown as Window);
+  el.shadowRoot!.querySelector<HTMLButtonElement>(".credential-actions button")!.click();
+  await vi.waitFor(()=>expect(popup.location.replace.mock.calls.length+popup.close.mock.calls.length).toBeGreaterThan(0));
+  return {el,popup};
+}
+
+it("opens a handoff that already carries the token in the fragment, unchanged", async () => {
+  const {popup}=await openPopup(`https://app.example/credential-requests/open#token=${secret}`);
+  expect(popup.location.replace.mock.calls).toEqual([[`https://app.example/credential-requests/open#token=${secret}`]]);
+});
+
+it.each([
+  `https://app.example/credential-requests/open?token=${secret}#token=${secret}`,
+  `https://app.example/credential-requests/open?token=${secret}&next=1`,
+  `https://app.example/credential-requests/open#token=${secret}&next=1`,
+  `https://evil.example/credential-requests/open#token=${secret}`,
+])("never navigates the popup to a refused handoff link", async (handoffUrl) => {
+  const {el,popup}=await openPopup(handoffUrl);
+  expect(popup.location.replace).not.toHaveBeenCalled(); expect(popup.close).toHaveBeenCalled();
+  expect(el.shadowRoot!.textContent).not.toContain(secret);
 });
 
 it("restores a card from history without persisting its metadata", async () => {

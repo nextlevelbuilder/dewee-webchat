@@ -119,6 +119,22 @@ describe.skipIf(!available)("PHP signed-in CCP sessions", () => {
     expect((await fetch(`${base}/chat`, { method: "POST", headers, body: JSON.stringify({ agent: "shop", conversationId: "conv_php_cred_1", message: "do not accept", credentialRequestId: id }) })).status).toBe(400);
     ccp.state.credentialHandoffUrl = "https://evil.example/credential-requests/open?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     expect((await fetch(`${base}/credential-request-handoff`, { method: "POST", headers, body })).status).toBe(502);
+    const open = "https://app.example/credential-requests/open", linkToken = "A".repeat(43);
+    for (const url of [`${open}#token=${linkToken}`, `${open}?token=${linkToken}`, `HTTPS://APP.EXAMPLE/credential-requests/open#token=${linkToken}`]) {
+      ccp.state.credentialHandoffUrl = url;
+      const ok = await fetch(`${base}/credential-request-handoff`, { method: "POST", headers, body });
+      expect(ok.status, url).toBe(200); expect(ok.headers.get("cache-control")).toBe("no-store"); expect((await ok.json()).url).toBe(url);
+    }
+    for (const url of [
+      `${open}?token=${linkToken}#token=${linkToken}`, `${open}?token=${linkToken}#`, `${open}?#token=${linkToken}`, `${open}?token=${linkToken}&x=1`, `${open}?x=1#token=${linkToken}`,
+      `${open}#token=${linkToken}&x=1`, `${open}#x=1&token=${linkToken}`, `${open}#token=${linkToken}#`, `${open}#token=${linkToken.slice(1)}`, `${open}#token=${linkToken}A`, `${open}#`, open,
+      `${open}?a=${open}#token=${linkToken}`, `${open}?a=${open}?token=${linkToken}`, `${open}#a=${open}#token=${linkToken}`,
+      `https://evil.example/credential-requests/open#token=${linkToken}`, `http://app.example/credential-requests/open#token=${linkToken}`, `https://u:p@app.example/credential-requests/open#token=${linkToken}`,
+    ]) {
+      ccp.state.credentialHandoffUrl = url;
+      const bad = await fetch(`${base}/credential-request-handoff`, { method: "POST", headers, body });
+      expect(bad.status, url).toBe(502); expect(await bad.text()).not.toContain(linkToken);
+    }
     expect((await fetch(`${base}/credential-request`, { method: "POST", headers: { ...headers, cookie: "uid=user-b" }, body })).status).toBe(401);
   });
 

@@ -2125,11 +2125,17 @@ final class DeweeWebchat
         return ['id' => $raw['id'], 'schema_version' => $raw['schema_version'], 'status' => $raw['status'], 'title' => $raw['title'], 'purpose' => $raw['purpose'], 'target' => ['type' => $raw['target']['type'], 'mode' => $raw['target']['mode']], 'fields' => $fields, 'expires_at' => $raw['expires_at'], 'agent_key' => $agent, 'completion' => 'hosted', 'resumable' => $raw['resumable']];
     }
 
+    /**
+     * The token rides in the query (?token=) or the fragment (#token=), never both and with no other
+     * parameter. The whole URL is matched, not its parsed parts: an empty query or fragment
+     * (open?#token=, open?token=...#) must not pass. The link is returned as it arrived, so an older
+     * widget is never handed a shape it would refuse.
+     */
     public static function parseCredentialHandoff(mixed $raw, string $id, string $origin): ?array
     {
         if (!is_array($raw) || ($raw['credential_request_id'] ?? null) !== $id || !is_string($raw['url'] ?? null) || strlen($raw['url']) > 4096 || preg_match('/[\x00-\x20\x7f\\\\]/', $raw['url']) || !is_string($raw['expires_at'] ?? null) || strlen($raw['expires_at']) > 64 || ($expires = strtotime($raw['expires_at'])) === false || $expires <= time()) return null;
         $u = parse_url($raw['url']);
-        if (!is_array($u) || strtolower($u['scheme'] ?? '') !== 'https' || empty($u['host']) || isset($u['user']) || isset($u['pass']) || isset($u['fragment']) || ($u['path'] ?? '') !== '/credential-requests/open' || !is_string($u['query'] ?? null) || !preg_match('/^token=[A-Za-z0-9_-]{43}$/D', $u['query'])) return null;
+        if (!is_array($u) || strtolower($u['scheme'] ?? '') !== 'https' || empty($u['host']) || isset($u['user']) || isset($u['pass']) || ($u['path'] ?? '') !== '/credential-requests/open' || !preg_match('~^(?i:https)://[^/?#]+/credential-requests/open[?#]token=[A-Za-z0-9_-]{43}$~D', $raw['url'])) return null;
         $actual = 'https://' . strtolower($u['host']) . (isset($u['port']) && $u['port'] !== 443 ? ':' . $u['port'] : '');
         if ($actual !== $origin) return null;
         return ['credential_request_id' => $id, 'url' => $raw['url'], 'expires_at' => $raw['expires_at']];

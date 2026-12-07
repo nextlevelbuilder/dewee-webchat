@@ -24,7 +24,7 @@ import { SendCooldown } from "./send-cooldown";
 import { styles } from "./styles";
 import { WorkRequests } from "./work-requests";
 import type { PageContextAttachment } from "./page-context";
-import type { CredentialRequestView } from "../credential-request";
+import { credentialHandoffPopupUrl, type CredentialRequestView } from "../credential-request";
 
 /** Pause after a RATE_LIMITED refusal that says nothing about when to retry. */
 const DEFAULT_COOLDOWN_MS = 5_000;
@@ -1882,9 +1882,10 @@ export class DeweeChatElement extends ElementBase {
     try {
       popup.opener = null;
       const result = await this.client().credentialRequest("credential-request-handoff", agent, conversation, card.id, active.controller.signal);
-      if (generation !== this.credentialGeneration || popup.closed || !("url" in result)) throw new Error("cancelled");
+      const target = "url" in result ? credentialHandoffPopupUrl(result) : null;
+      if (generation !== this.credentialGeneration || popup.closed || !target) throw new Error("cancelled");
       const meta = popup.document.createElement("meta"); meta.name = "referrer"; meta.content = "no-referrer"; popup.document.head.append(meta);
-      popup.location.replace(result.url);
+      popup.location.replace(target);
       const poll = async () => {
         if (generation !== this.credentialGeneration) return;
         const before = this.credentialCards.get(card.id);

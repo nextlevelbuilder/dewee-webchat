@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseCredentialRequest, parseCredentialHandoff } from "../src/credential-request";
+import { credentialHandoffPopupUrl, parseCredentialRequest, parseCredentialHandoff } from "../src/credential-request";
 
 const id = "0b7e4c1e-2f6a-4d1b-9c3e-5a8f7d6e4b21";
 const expiry = new Date(Date.now() + 3_600_000).toISOString();
@@ -22,5 +22,30 @@ describe("credential request boundary", () => {
       expect(parseCredentialHandoff({ ...answer, url }, id, "https://app.example")).toBeNull();
     }
     expect(parseCredentialHandoff(answer, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "https://app.example")).toBeNull();
+  });
+  const open = "https://app.example/credential-requests/open", token = "A".repeat(43), other = "B".repeat(43);
+  const handoff = (url: string) => parseCredentialHandoff({ credential_request_id: id, url, expires_at: expiry }, id, "https://app.example");
+  it("accepts the token in the query or in the fragment and keeps the form it arrived in", () => {
+    for (const url of [`${open}?token=${token}`, `${open}#token=${token}`]) expect(handoff(url)?.url).toBe(url);
+    expect(handoff(`HTTPS://APP.EXAMPLE:443/credential-requests/open#token=${token}`)?.url).toBe(`${open}#token=${token}`);
+  });
+  it("rejects a token in both places, extra or repeated parameters, empty parts and other shapes", () => {
+    for (const url of [
+      `${open}?token=${token}#token=${token}`, `${open}?token=${token}#token=${other}`, `${open}?token=${token}#`, `${open}?#token=${token}`,
+      `${open}?token=${token}&x=1`, `${open}?x=1&token=${token}`, `${open}?token=${token}&token=${other}`, `${open}?x=1#token=${token}`,
+      `${open}#token=${token}&x=1`, `${open}#x=1&token=${token}`, `${open}#token=${token}&token=${other}`, `${open}#token=${token}?x=1`, `${open}#token=${token}#`,
+      `${open}?token=${token.slice(1)}`, `${open}#token=${token.slice(1)}`, `${open}?token=${token}A`, `${open}#token=${token}A`, `${open}#token=${token.slice(1)}.`,
+      `${open}#Token=${token}`, `${open}#${token}`, `${open}#`, `${open}?`, open, `${open}/#token=${token}`, `${open}?a=${open}#token=${token}`, `${open}?a=${open}?token=${token}`,
+      `https://evil.example/credential-requests/open#token=${token}`, `http://app.example/credential-requests/open#token=${token}`,
+      `https://u:p@app.example/credential-requests/open#token=${token}`, `https://app.example@evil.example/credential-requests/open#token=${token}`,
+    ]) expect(handoff(url), url).toBeNull();
+  });
+  it("opens either accepted form as a fragment link with no query string", () => {
+    for (const url of [`${open}?token=${token}`, `${open}#token=${token}`]) {
+      const target = credentialHandoffPopupUrl(handoff(url)!)!;
+      expect(target).toBe(`${open}#token=${token}`);
+      expect(new URL(target).search).toBe(""); expect(target).not.toContain("?");
+    }
+    expect(credentialHandoffPopupUrl({ credential_request_id: id, url: `${open}?token=${token}&x=1`, expires_at: expiry })).toBeNull();
   });
 });

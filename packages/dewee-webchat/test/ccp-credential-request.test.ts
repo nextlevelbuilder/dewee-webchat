@@ -12,16 +12,17 @@ let ccp: FakeCcp;
 let calls: Array<{ route: string; headers: Headers; body: any }>;
 let malicious = false;
 let agentDisabled = false;
+let handoffUrl: string | undefined;
 beforeAll(async () => { ccp = await startFakeCcp(); });
 afterAll(async () => { await ccp.close(); });
-beforeEach(() => { ccp.reset(); ccp.state.config = {...ccp.state.config, mode:"signed_in_optional", identity_enabled:true, credential_requests:true}; calls=[]; malicious=false; agentDisabled=false; });
+beforeEach(() => { ccp.reset(); ccp.state.config = {...ccp.state.config, mode:"signed_in_optional", identity_enabled:true, credential_requests:true}; calls=[]; malicious=false; agentDisabled=false; handoffUrl=undefined; });
 function handler(enabled=true, identityAgent?:string, formOrigin="https://app.example") {
   const customFetch: typeof fetch = async (input, init) => {
     const url=String(input); const route=url.split("/").pop()!;
     if (route.startsWith("credential-request")) {
       const body=JSON.parse(String(init?.body)); calls.push({route,headers:new Headers(init?.headers),body});
       if (agentDisabled) return Response.json({error:{code:"credential_requests_unavailable",message:"private"}},{status:403});
-      if (route === "credential-request-handoff") return Response.json({credential_request_id:id,url: malicious ? "https://evil.example/credential-requests/open?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" : "https://app.example/credential-requests/open?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",expires_at:card.expires_at});
+      if (route === "credential-request-handoff") return Response.json({credential_request_id:id,url: handoffUrl ?? (malicious ? "https://evil.example/credential-requests/open?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" : "https://app.example/credential-requests/open?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),expires_at:card.expires_at});
       return Response.json({credential_request:{...card, value:"must-not-leak"}});
     }
     return fetch(input,init);
@@ -78,6 +79,17 @@ describe("CCP credential handoff", () => {
     expect((await handoff.json()).url).toBe("https://app.example/credential-requests/open?token=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     malicious=true; const bad=await h(request(token,"credential-request-handoff")); expect(bad.status).toBe(502); expect(await bad.text()).not.toContain("evil.example");
     expect((await h(request(token,"credential-request",{}, {agent:"support",conversationId:"conversation_01",credentialRequestId:id}))).status).toBe(403);
+  });
+  it("passes a fragment handoff through unchanged and refuses mixed or extra parameters", async () => {
+    const h=handler(); const token=await session(h); const open="https://app.example/credential-requests/open", t="A".repeat(43);
+    for (const url of [`${open}#token=${t}`, `${open}?token=${t}`]) {
+      handoffUrl=url; const ok=await h(request(token,"credential-request-handoff"));
+      expect(ok.status).toBe(200); expect(ok.headers.get("cache-control")).toBe("no-store"); expect((await ok.json()).url).toBe(url);
+    }
+    for (const url of [`${open}?token=${t}#token=${t}`, `${open}?token=${t}&x=1`, `${open}#token=${t}&x=1`, `${open}?#token=${t}`, `${open}?token=${t}#`, `https://evil.example/credential-requests/open#token=${t}`]) {
+      handoffUrl=url; const bad=await h(request(token,"credential-request-handoff"));
+      expect(bad.status, url).toBe(502); expect(await bad.text()).not.toContain(t);
+    }
   });
   it("forwards authorized metadata in SSE and history and resumes with no chat text", async () => {
     const h=handler(); const token=await session(h);

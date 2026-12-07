@@ -549,7 +549,9 @@ final class DeweeWebchat
         if (!$windows) return self::privateTempDir();
         // It must already exist: creating it here would give it whatever access its parent grants.
         $path = is_string($attested) ? str_replace('\\', '/', $attested) : '';
-        $dir = preg_match('#^(?:/|[A-Za-z]:/)[^\x00-\x1f]*$#D', $path) && !is_link($attested) ? realpath($attested) : false;
+        // A drive path on Windows: a share or a drive-relative path depends on more than this host's own disk.
+        $rooted = DIRECTORY_SEPARATOR === '/' ? '#^/[^\x00-\x1f]*$#D' : '#^[A-Za-z]:/[^\x00-\x1f]*$#D';
+        $dir = preg_match($rooted, $path) && !is_link($attested) ? realpath($attested) : false;
         $temp = realpath(sys_get_temp_dir());
         $fold = static fn (string $path): string => rtrim(strtolower(str_replace('\\', '/', $path)), '/') . '/';
         // The temp directory is where other accounts on a shared host can write.

@@ -111,11 +111,19 @@ describe.skipIf(!available)("PHP image proxy", () => {
     mkdirSync(join(temp, "inside"), { recursive: true });
     mkdirSync(locks);
     writeFileSync(file, "");
-    const candidates = [locks, null, "", "locks", join(root, "missing"), file, temp, join(temp, "inside"), `${locks}\n`];
+    // On Windows a path without its drive, or a share, is not a local absolute path.
+    const unrooted = process.platform === "win32" ? [locks.slice(2), `\\\\localhost\\${locks[0]}$${locks.slice(2)}`] : ["./locks", "locks/"];
+    const candidates = [locks, null, "", "locks", join(root, "missing"), file, temp, join(temp, "inside"), `${locks}\n`, ...unrooted];
     const result = invoke("imageSlotDir", `foreach (json_decode(${JSON.stringify(JSON.stringify(candidates))}) as $d) echo $f->invoke(null,$d,true)===null?'0':'1'; echo $f->invoke(null,${JSON.stringify(locks)},true)===realpath(${JSON.stringify(locks)})?'1':'0';`, ["-d", `sys_temp_dir=${temp}`]);
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toBe("1000000001");
-    expect(result.stderr.match(/imageLockDir must be/g)).toHaveLength(8);
+    expect(result.stdout).toBe("100000000001");
+    expect(result.stderr.match(/imageLockDir must be/g)).toHaveLength(10);
+  });
+
+  it("reads the lock directory from the environment", () => {
+    const result = spawnSync(php, ["-r", `require ${JSON.stringify(source)}; $o=DeweeWebchat::optionsFromEnv(['DEWEE_IMAGE_LOCK_DIR'=>'D:/locks']); echo $o['imageLockDir'], '|', var_export(DeweeWebchat::optionsFromEnv([])['imageLockDir'], true);`], { encoding: "utf8" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("D:/locks|NULL");
   });
 
   it.skipIf(process.platform === "win32")("keeps the verified private temp directory where ownership can be checked", () => {

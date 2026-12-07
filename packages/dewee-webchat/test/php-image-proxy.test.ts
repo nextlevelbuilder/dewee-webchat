@@ -1,5 +1,5 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -11,19 +11,26 @@ const available = spawnSync(php, ["-v"]).status === 0;
 const source = resolve(__dirname, "../../../php/dewee-webchat.php");
 
 describe.skipIf(!available)("PHP image proxy", () => {
-  let server: ChildProcess, base: string;
-  beforeAll(async () => {
+  const servers: ChildProcess[] = [];
+  let base: string;
+  async function start(extra: Record<string, unknown> = {}, phpArgs: string[] = []): Promise<string> {
     const dir = mkdtempSync(join(tmpdir(), "webchat-images-"));
-    const options = { gatewayUrl: "https://gateway.example", token: "fixture", secret: "fixture-secret-at-least-32-bytes-long", agents: ["support"], rateLimit: false, imageSources: ["https://localhost/images/", "https://127.0.0.1/images/", "https://cdn.example/images/"] };
+    const options = { gatewayUrl: "https://gateway.example", token: "fixture", secret: "fixture-secret-at-least-32-bytes-long", agents: ["support"], rateLimit: false, imageSources: ["https://localhost/images/", "https://127.0.0.1/images/", "https://cdn.example/images/"], ...extra };
     writeFileSync(join(dir, "options.json"), JSON.stringify(options));
     writeFileSync(join(dir, "router.php"), `<?php\nrequire ${JSON.stringify(source)};\nDeweeWebchat::handle(json_decode(file_get_contents(__DIR__.'/options.json'), true));`);
     const port = await new Promise<number>((done) => { const s = createServer().listen(0, "127.0.0.1", () => { const p = (s.address() as { port: number }).port; s.close(() => done(p)); }); });
-    base = `http://127.0.0.1:${port}/api/dewee`;
-    server = spawn(php, ["-S", `127.0.0.1:${port}`, join(dir, "router.php")], { stdio: "ignore" });
-    for (let i = 0; i < 100; i++) { try { await fetch(`${base}/config`); return; } catch { await new Promise((r) => setTimeout(r, 100)); } }
+    const url = `http://127.0.0.1:${port}/api/dewee`;
+    servers.push(spawn(php, [...phpArgs, "-S", `127.0.0.1:${port}`, join(dir, "router.php")], { stdio: "ignore" }));
+    for (let i = 0; i < 100; i++) { try { await fetch(`${url}/config`); return url; } catch { await new Promise((r) => setTimeout(r, 100)); } }
     throw new Error("PHP server did not start");
-  }, 30000);
-  afterAll(() => server?.kill("SIGTERM"));
+  }
+  /** Calls a private static method and prints each result as one character. */
+  function invoke(method: string, calls: string, phpArgs: string[] = []) {
+    const expression = `require ${JSON.stringify(source)}; $f=new ReflectionMethod(DeweeWebchat::class,'${method}'); ${calls}`;
+    return spawnSync(php, [...phpArgs, "-r", expression], { encoding: "utf8" });
+  }
+  beforeAll(async () => { base = await start(); }, 30000);
+  afterAll(() => servers.forEach((server) => server.kill("SIGTERM")));
 
   it("refuses private and unapproved origins before any network request", async () => {
     const session = await (await fetch(`${base}/session`, { method: "POST", body: "{}" })).json();
@@ -75,4 +82,69 @@ describe.skipIf(!available)("PHP image proxy", () => {
     expect(result.status).toBe(0);
     expect(result.stdout).toBe("10101101");
   });
+
+  it("bounds concurrent fetches to eight slots and reuses a released slot", () => {
+    const dir = mkdtempSync(join(tmpdir(), "webchat-slots-"));
+    // The attested mode reopens a slot that is a regular file; the verified mode also checks its owner.
+    for (const attested of process.platform === "win32" ? ["true"] : ["true", "false"]) {
+      const result = invoke("acquireImageSlot", `$held=[]; for ($i=0;$i<9;$i++) { $s=$f->invoke(null,${JSON.stringify(dir)},${attested}); echo is_resource($s)?'1':'0'; $held[]=$s; } fclose($held[3]); $again=$f->invoke(null,${JSON.stringify(dir)},${attested}); echo is_resource($again)?'1':'0'; echo $f->invoke(null,${JSON.stringify(dir)},${attested})===null?'0':'1';`);
+      expect(result.status, result.stderr).toBe(0);
+      expect(result.stdout).toBe("11111111010");
+    }
+    expect(existsSync(join(dir, "image-slot-7"))).toBe(true);
+    expect(existsSync(join(dir, "image-slot-8"))).toBe(false);
+  });
+
+  it("never follows a link planted as a slot", () => {
+    const dir = mkdtempSync(join(tmpdir(), "webchat-slots-"));
+    const target = join(dir, "target");
+    writeFileSync(target, "kept");
+    const result = invoke("acquireImageSlot", `for ($i=0;$i<8;$i++) if (!@symlink(${JSON.stringify(target)},${JSON.stringify(dir)}.DIRECTORY_SEPARATOR.'image-slot-'.$i)) { echo 'skip'; exit; } echo $f->invoke(null,${JSON.stringify(dir)},true)===null?'0':'1';`);
+    expect(result.status, result.stderr).toBe(0);
+    // Creating links needs a privilege that Windows accounts often lack.
+    expect(["0", "skip"]).toContain(result.stdout);
+  });
+
+  it("uses an attested lock directory only when it exists outside the temp directory", () => {
+    const root = mkdtempSync(join(tmpdir(), "webchat-lockdir-"));
+    const [temp, locks, file] = [join(root, "tmp"), join(root, "locks"), join(root, "file")];
+    mkdirSync(join(temp, "inside"), { recursive: true });
+    mkdirSync(locks);
+    writeFileSync(file, "");
+    const candidates = [locks, null, "", "locks", join(root, "missing"), file, temp, join(temp, "inside"), `${locks}\n`];
+    const result = invoke("imageSlotDir", `foreach (json_decode(${JSON.stringify(JSON.stringify(candidates))}) as $d) echo $f->invoke(null,$d,true)===null?'0':'1'; echo $f->invoke(null,${JSON.stringify(locks)},true)===realpath(${JSON.stringify(locks)})?'1':'0';`, ["-d", `sys_temp_dir=${temp}`]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("1000000001");
+    expect(result.stderr.match(/imageLockDir must be/g)).toHaveLength(8);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps the verified private temp directory where ownership can be checked", () => {
+    const root = mkdtempSync(join(tmpdir(), "webchat-lockdir-"));
+    mkdirSync(join(root, "locks"));
+    const result = invoke("imageSlotDir", `echo $f->invoke(null,${JSON.stringify(join(root, "locks"))});`, ["-d", `sys_temp_dir=${root}`]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/[\\/]dewee-webchat-\d+$/);
+  });
+
+  it.skipIf(process.platform !== "win32")("serves images on Windows only with an attested lock directory", async () => {
+    const redeem = async (url: string) => {
+      const session = await (await fetch(`${url}/session`, { method: "POST", body: "{}" })).json();
+      const ticket = await issueImageTicket("fixture-secret-at-least-32-bytes-long", "https://gateway.example\n", session.visitorId, "https://cdn.example/images/qr.png");
+      return fetch(`${url}/image?ticket=${encodeURIComponent(ticket)}`);
+    };
+    const refused = await redeem(base);
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({ error: { code: "image_unavailable" } });
+
+    const root = mkdtempSync(join(tmpdir(), "webchat-lockdir-"));
+    const [temp, locks] = [join(root, "tmp"), join(root, "locks")];
+    mkdirSync(temp);
+    mkdirSync(locks);
+    const inTemp = await redeem(await start({ imageLockDir: join(temp) }, ["-d", `sys_temp_dir=${temp}`]));
+    expect(inTemp.status).toBe(503);
+    // The reserved name does not resolve, so the fetch itself fails after a slot was taken.
+    const served = await redeem(await start({ imageLockDir: locks }, ["-d", `sys_temp_dir=${temp}`]));
+    expect(served.status).toBe(502);
+    expect(existsSync(join(locks, "image-slot-0"))).toBe(true);
+  }, 60000);
 });

@@ -145,10 +145,12 @@ where every instance sees them. The checkout URL goes to the host UI, not back t
 
 ### QR codes and links
 
-Until safe image rendering lands ([#9](https://github.com/nextlevelbuilder/dewee-webchat/issues/9)),
-do not render payment QR codes from the model's output and never parse HTML the model returns. Let the
-backend issue the checkout URL, and have the host render it as a link or with its own QR component
-(the Astro example's `#checkout` section, which the widget's DOM actions ignore).
+Never parse HTML the model returns. The widget renders a Markdown image only when its source is
+approved in the backend (`imageSources`) and, for another origin, in the widget (`imageOrigins`), see
+[Markdown images](../packages/dewee-webchat/README.md#markdown-images); a QR image from any other
+source falls back to its alt text. For a payment, let the backend issue the checkout URL, and have the
+host render it as a link or with its own QR component (the Astro example's `#checkout` section, which
+the widget's DOM actions ignore).
 
 ### Page awareness
 

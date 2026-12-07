@@ -116,6 +116,7 @@ CCP and copy its values (agents, allowed sites and limits are set there):
 | `DEWEE_WEBCHAT_WORK_REQUESTS` | Optional, `ccp` only: `true` lets visitors send business requests such as a callback; anything else leaves it off |
 | `DEWEE_ALLOWED_ORIGINS` (csv or `*`) | Optional |
 | `DEWEE_IMAGE_SOURCES` | Comma-separated trusted HTTPS directory prefixes for the image proxy; disabled when unset |
+| `DEWEE_IMAGE_LOCK_DIR` | PHP on Windows only: the private directory for the image proxy's lock files (see [below](#image-proxy-on-windows)) |
 | `TURNSTILE_SITE_KEY`, `TURNSTILE_SECRET_KEY` | Require Cloudflare Turnstile for new sessions |
 
 Deprecated `legacy-gateway` transport (direct Gateway URL and token, see
@@ -163,9 +164,31 @@ Explicit `rateLimit => false` disables this protection. The limits are defense i
 without a secret of at least 32 bytes, the backend refuses startup with `500 not_configured`. It does
 not generate or persist a fallback secret.
 
-The image proxy also needs the private temporary directory for its shared concurrency limit. If it
-cannot verify private storage (including on Windows hosts where POSIX ownership checks are unavailable),
-it returns `503 image_unavailable` instead of fetching. Follow [issue #9](https://github.com/nextlevelbuilder/dewee-webchat/issues/9) for the remaining image proxy limitation.
+The image proxy also needs the private temporary directory for its shared concurrency limit (eight
+fetches at a time across all PHP processes). If it cannot verify private storage, it returns
+`503 image_unavailable` instead of fetching.
+
+### Image proxy on Windows
+
+Windows gives PHP no owner or mode to check, so the temporary directory is never trusted there and
+images stay off (`503 image_unavailable`) until you name a directory yourself:
+
+```php
+DeweeWebchat::handle(DeweeWebchat::optionsFromEnv(null, [
+    'imageLockDir' => 'D:\dewee-webchat\locks',   // or DEWEE_IMAGE_LOCK_DIR
+    'rateLimit' => $yourSharedLimiter,              // still required on Windows, see above
+]));
+```
+
+- Create the directory yourself, outside the web root and outside the temporary directory, and grant
+  access only to the account PHP runs as (the IIS application pool identity or the service account).
+  PHP does not create it and cannot check its access list: you vouch for it.
+- It must be an absolute local path (`D:\…`). A relative path, a missing directory, a link, or a
+  directory inside the temporary directory is refused and images stay off; `error_log` says why.
+- It holds eight empty `image-slot-N` lock files and nothing else. If another account can reach it,
+  that account can block image loading or lift the concurrency limit; it cannot read visitor data.
+- The option is ignored on Linux and macOS, where the verified private temporary directory is used.
+  The rate limiter and the CCP config cache do not use it.
 
 ## Streaming (SSE) behind a web server
 

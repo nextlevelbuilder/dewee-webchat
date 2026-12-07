@@ -213,6 +213,7 @@ final class DeweeWebchat
             'defaultAgent' => $get('DEWEE_DEFAULT_AGENT'),
             'allowedOrigins' => $originsRaw !== null && trim($originsRaw) === '*' ? '*' : $list($originsRaw),
             'imageSources' => $list($get('DEWEE_IMAGE_SOURCES')),
+            'imageLockDir' => $get('DEWEE_IMAGE_LOCK_DIR'),
             'allowClientCredentials' => $get('DEWEE_ALLOW_CLIENT_CREDENTIALS') === 'true'
                 ? ($byoHosts ? ['allowedHosts' => $byoHosts] : true)
                 : false,
@@ -529,20 +530,55 @@ final class DeweeWebchat
         if (!$this->rateLimit('image:' . $claims['v'], 'preauth')) { $this->fail(429, 'Too many requests, try again later', 'rate_limited'); return; }
         $url = $this->allowedImageSource($claims['u']);
         if ($url === null) { $this->fail(403, 'Image not allowed', 'forbidden_image'); return; }
-        $dir = self::privateTempDir();
+        $dir = self::imageSlotDir($this->o['imageLockDir'] ?? null);
         if ($dir === null) { $this->fail(503, 'Image unavailable', 'image_unavailable'); return; }
-        $slot = null;
-        for ($i = 0; $i < 8; $i++) {
-            $file = $dir . DIRECTORY_SEPARATOR . 'image-slot-' . $i;
-            $candidate = @fopen($file, 'x+');
-            if (is_resource($candidate)) @chmod($file, 0600);
-            elseif (self::ownedPrivateFile($file)) $candidate = @fopen($file, 'r+');
-            if (is_resource($candidate) && flock($candidate, LOCK_EX | LOCK_NB)) { $slot = $candidate; break; }
-            if (is_resource($candidate)) fclose($candidate);
-        }
+        $slot = self::acquireImageSlot($dir);
         if ($slot === null) { $this->fail(429, 'Too many requests, try again later', 'rate_limited'); return; }
         try { $this->streamImage($url); }
         finally { flock($slot, LOCK_UN); fclose($slot); }
+    }
+
+    /**
+     * Where the image concurrency slots live. Elsewhere this is the verified private temp directory.
+     * Windows reports no owner or mode to verify, so there the only directory used is one the
+     * operator names in `imageLockDir`; without it images stay unavailable. The slots are empty lock
+     * files: a directory other accounts can reach lets them refuse or unbound image fetches, no more.
+     */
+    private static function imageSlotDir(mixed $attested, bool $windows = PHP_OS_FAMILY === 'Windows'): ?string
+    {
+        if (!$windows) return self::privateTempDir();
+        // It must already exist: creating it here would give it whatever access its parent grants.
+        $path = is_string($attested) ? str_replace('\\', '/', $attested) : '';
+        // A drive path on Windows: a share or a drive-relative path depends on more than this host's own disk.
+        $rooted = DIRECTORY_SEPARATOR === '/' ? '#^/[^\x00-\x1f]*$#D' : '#^[A-Za-z]:/[^\x00-\x1f]*$#D';
+        $dir = preg_match($rooted, $path) && !is_link($attested) ? realpath($attested) : false;
+        $temp = realpath(sys_get_temp_dir());
+        $fold = static fn (string $path): string => rtrim(strtolower(str_replace('\\', '/', $path)), '/') . '/';
+        // The temp directory is where other accounts on a shared host can write.
+        if (!is_string($dir) || !is_dir($dir) || !is_writable($dir) || ($temp !== false && str_starts_with($fold($dir), $fold($temp)))) {
+            error_log('[dewee-webchat] imageLockDir must be an existing writable absolute directory outside the temp directory; images are not served');
+            return null;
+        }
+        return $dir;
+    }
+
+    /**
+     * Takes one of eight shared slots, bounding image fetches across PHP processes.
+     *
+     * @return resource|null the held slot (released when unlocked or closed), or null when all are busy
+     */
+    private static function acquireImageSlot(string $dir, bool $windows = PHP_OS_FAMILY === 'Windows')
+    {
+        for ($i = 0; $i < 8; $i++) {
+            $file = $dir . DIRECTORY_SEPARATOR . 'image-slot-' . $i;
+            // Exclusive creation never follows a planted link, and a slot is only locked, never written.
+            $candidate = @fopen($file, 'x+');
+            if (is_resource($candidate)) @chmod($file, 0600);
+            elseif ($windows ? is_file($file) && !is_link($file) : self::ownedPrivateFile($file)) $candidate = @fopen($file, 'r+');
+            if (is_resource($candidate) && flock($candidate, LOCK_EX | LOCK_NB)) return $candidate;
+            if (is_resource($candidate)) fclose($candidate);
+        }
+        return null;
     }
 
     private function streamImage(array $url): void

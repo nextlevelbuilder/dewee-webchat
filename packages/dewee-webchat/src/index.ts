@@ -3,6 +3,7 @@ import { DeweeChatElement, type DeweeChatConfig } from "./widget/element";
 export { DeweeChatElement, type DeweeChatConfig };
 export { ApiClient, ApiError, RESERVED_HEADERS, type ApiClientOptions, type RequestHeadersOption } from "./widget/api-client";
 export { renderMarkdown } from "./widget/markdown";
+export type { BrandingCta } from "./widget/branding";
 export type { ActionManifestEntry, ActionSensitivity, AdmissionErrorCode, AgentInfo, ChatRequestBody, ChatStreamEvent, HandoffControl, HeldChatResponse, HistoryMessage, HistoryResponse, IdentityErrorCode, LinkResponse, LinkTarget, PublicConfig, Remediation, RequestHumanResponse, SessionResponse, ToolCallView, WorkRequestKind, WorkRequestState, WorkRequestView } from "./protocol";
 export { ActionError } from "./actions/action-runner";
 export type { ActionCallStatus, ActionConfirmHook, PageAction, PageActionContext, PageActionInfo } from "./actions/action-runner";

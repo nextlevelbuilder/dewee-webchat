@@ -22,6 +22,7 @@ import { icons, pickStrings, type Strings } from "./i18n";
 import { disposeMarkdownImages, renderMarkdown } from "./markdown";
 import { SendCooldown } from "./send-cooldown";
 import { styles } from "./styles";
+import { BRANDING_DEFAULT_HREF, buildBrandingHref, parseBrandingCta, type BrandingCta } from "./branding";
 import { WorkRequests } from "./work-requests";
 import type { PageContextAttachment } from "./page-context";
 import { credentialHandoffPopupUrl, type CredentialRequestView } from "../credential-request";
@@ -99,6 +100,14 @@ export interface DeweeChatConfig {
   /** Remember the conversation across page loads. Default true. */
   persist?: boolean;
   hideBranding?: boolean;
+  /** Where the "Powered by dewee" badge links. Only `https://dewee.sh` and `https://www.dewee.sh` URLs are used. */
+  brandingHref?: string;
+  /** Blueprint this embed demonstrates; added to the badge link as `blueprint=<slug>`. */
+  blueprintSlug?: string;
+  /** `utm_source` of the badge link. Default "webchat". */
+  utmSource?: string;
+  /** Adds a call to action after the badge, for public demo embeds: "remix" or "try". */
+  brandingCta?: BrandingCta;
   /** Bring-your-own gateway credentials (backend must enable allowClientCredentials). */
   gatewayUrl?: string;
   gatewayToken?: string;
@@ -202,7 +211,8 @@ interface ViewMessage extends HistoryMessage {
 const BOOL_ATTRS = ["show-reasoning", "show-tool-calls", "allow-agent-switch", "open", "persist", "hide-branding", "launcher-avatar", "dom-actions"];
 const ATTRS = [
   "endpoint", "agent", "title", "subtitle", "greeting", "intro", "placeholder", "suggestions", "avatar", "position",
-  "mode", "theme", "accent-color", "locale", "gateway-url", "gateway-token", "width", "height", "z-index", "dom-actions-root", "image-origins", "page-context", "context-selector", "exclude-selectors", ...BOOL_ATTRS,
+  "mode", "theme", "accent-color", "locale", "gateway-url", "gateway-token", "width", "height", "z-index", "dom-actions-root", "image-origins", "page-context", "context-selector", "exclude-selectors",
+  "branding-href", "blueprint-slug", "utm-source", "branding-cta", ...BOOL_ATTRS,
 ];
 
 const camel = (s: string) => s.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
@@ -1360,6 +1370,13 @@ export class DeweeChatElement extends ElementBase {
     this.updatePageChoice();
     e.foot.hidden = !!c.hideBranding;
     e.foot.querySelector(".by")!.textContent = s.poweredBy + " ";
+    const brandHref = buildBrandingHref(c);
+    const cta = parseBrandingCta(c.brandingCta);
+    e.foot.querySelector(".brand")!.setAttribute("href", brandHref);
+    const ctaLink = e.foot.querySelector<HTMLAnchorElement>(".brand-cta")!;
+    ctaLink.setAttribute("href", brandHref);
+    ctaLink.textContent = cta ? s.brandingCta[cta] : "";
+    e.foot.querySelector<HTMLElement>(".brand-more")!.hidden = !cta;
     this.renderSubtitle();
     this.renderHandoff();
     this.updateSendButton();
@@ -1406,7 +1423,7 @@ export class DeweeChatElement extends ElementBase {
             <textarea rows="1" maxlength="4000"></textarea>
             <button class="send" type="submit"></button>
           </div>
-          <div class="foot"><span><span class="by"></span><a href="https://dewee.sh" target="_blank" rel="noopener">dewee</a></span><span class="meta"></span></div>
+          <div class="foot"><span><span class="by"></span><a class="brand" href="${BRANDING_DEFAULT_HREF}" target="_blank" rel="noopener">dewee</a><span class="brand-more" hidden> · <a class="brand-cta" href="${BRANDING_DEFAULT_HREF}" target="_blank" rel="noopener"></a></span></span><span class="meta"></span></div>
         </form>
       </section>`;
     const $ = <T extends Element>(sel: string) => this.root.querySelector(sel) as T;

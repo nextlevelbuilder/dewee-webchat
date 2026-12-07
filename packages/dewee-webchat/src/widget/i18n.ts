@@ -26,6 +26,8 @@ export interface Strings {
   unavailableBody: string;
   retry: string;
   poweredBy: string;
+  /** Call to action shown after the badge when the embed asks for one (`brandingCta`). */
+  brandingCta: { remix: string; try: string };
   errorGeneric: string;
   stopped: string;
   actionStatus: Record<"pending" | "awaiting-confirmation" | "running" | "done" | "denied" | "error" | "unknown", string>;
@@ -157,6 +159,7 @@ const en: Strings = {
   unavailableBody: "We could not connect right now. Please try again in a moment.",
   retry: "Try again",
   poweredBy: "Powered by",
+  brandingCta: { remix: "Remix this workflow", try: "Try it free" },
   errorGeneric: "Something went wrong. Please try again.",
   stopped: "Stopped.",
   actionStatus: { pending: "queued", "awaiting-confirmation": "needs approval", running: "running", done: "done", denied: "declined", error: "failed", unknown: "not confirmed" },
@@ -290,6 +293,7 @@ const vi: Strings = {
   unavailableBody: "Hiện chưa kết nối được. Bạn thử lại sau ít phút nhé.",
   retry: "Thử lại",
   poweredBy: "Vận hành bởi",
+  brandingCta: { remix: "Tùy biến quy trình này", try: "Dùng thử miễn phí" },
   errorGeneric: "Có lỗi xảy ra. Bạn thử lại giúp mình nhé.",
   stopped: "Đã dừng.",
   actionStatus: { pending: "chờ", "awaiting-confirmation": "cần xác nhận", running: "đang chạy", done: "xong", denied: "đã từ chối", error: "lỗi", unknown: "chưa xác nhận" },

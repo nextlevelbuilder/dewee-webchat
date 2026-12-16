@@ -423,6 +423,7 @@ export class DeweeChatElement extends ElementBase {
   /** Opens the panel; `focus` moves the keyboard focus into the composer (not for the install check). */
   private openPanel(focus: boolean): void {
     if (this.config.mode === "inline") return;
+    this.launcherDrag?.reset();
     this.setAttribute("data-open", "");
     this.removeAttribute("data-unread");
     this.els.launcher.setAttribute("aria-expanded", "true");
@@ -1321,12 +1322,12 @@ export class DeweeChatElement extends ElementBase {
     return `dewee-webchat:conv:${this.config.endpoint}:${this.config.gatewayUrl || ""}:${this.agentId}`;
   }
 
-  private launcherPosKey(): string | null {
-    return this.config.persist === false ? null : `dewee-webchat:launcher-pos:${this.config.endpoint}`;
+  private syncLauncherDrag(): void {
+    this.launcherDrag?.sync(this.config.endpoint, this.config.persist !== false);
   }
 
   private readonly onResize = () => {
-    this.launcherDrag?.sync(this.launcherPosKey());
+    this.syncLauncherDrag();
   };
 
   private onScheme = () => this.applyTheme();
@@ -1373,7 +1374,7 @@ export class DeweeChatElement extends ElementBase {
     }
     e.launcher.insertAdjacentHTML("beforeend", `<span class="badge"></span>`);
     e.launcher.setAttribute("aria-label", s.open);
-    this.launcherDrag.sync(this.launcherPosKey());
+    this.syncLauncherDrag();
     e.close.setAttribute("aria-label", s.close);
     e.close.title = s.close;
     e.newChat.setAttribute("aria-label", s.newChat);
@@ -1414,7 +1415,7 @@ export class DeweeChatElement extends ElementBase {
   private renderShell(): void {
     this.root.innerHTML = `
       <style>${styles}</style>
-      <button class="launcher" part="launcher" aria-expanded="false" aria-haspopup="dialog"></button>
+      <button class="launcher" type="button" part="launcher" aria-expanded="false" aria-haspopup="dialog"></button>
       <section class="panel" part="panel" role="dialog" aria-label="Chat">
         <header class="head" part="header">
           <div class="avatar"></div>

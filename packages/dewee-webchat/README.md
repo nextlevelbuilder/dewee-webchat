@@ -169,7 +169,8 @@ Attributes use kebab-case (`show-reasoning="false"`), `data-*` on the script tag
 | `showReasoning` | `true` | Stream the model's thinking (with `ccp`, only when the integration shows it) |
 | `showToolCalls` | `true` | Show tool calls with arguments and results (with `ccp`: names only, when the integration shows them) |
 | `allowAgentSwitch` | `true` | Agent picker when the backend allows several |
-| `persist` | `true` | Keep the conversation across page loads |
+| `persist` | `true` | Keep the conversation and dragged launcher position across page loads |
+| `draggable` | `true` | Let visitors drag the floating launcher inside the viewport |
 | `open`, `hideBranding`, `width`, `height`, `zIndex` | | |
 | `brandingHref` | `https://dewee.sh/` | Where the "Powered by dewee" badge links. Must be an `https:` URL on `dewee.sh` or `www.dewee.sh`; anything else falls back to the default |
 | `utmSource` | `webchat` | `utm_source` of the badge link (`utm_medium` is always `widget`) |

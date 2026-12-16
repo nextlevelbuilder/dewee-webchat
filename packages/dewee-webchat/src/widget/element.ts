@@ -23,6 +23,7 @@ import { disposeMarkdownImages, renderMarkdown } from "./markdown";
 import { SendCooldown } from "./send-cooldown";
 import { styles } from "./styles";
 import { BRANDING_DEFAULT_HREF, buildBrandingHref, parseBrandingCta, type BrandingCta } from "./branding";
+import { LauncherDragController } from "./launcher-drag";
 import { WorkRequests } from "./work-requests";
 import type { PageContextAttachment } from "./page-context";
 import { credentialHandoffPopupUrl, type CredentialRequestView } from "../credential-request";
@@ -97,8 +98,10 @@ export interface DeweeChatConfig {
   allowAgentSwitch?: boolean;
   /** Start opened. */
   open?: boolean;
-  /** Remember the conversation across page loads. Default true. */
+  /** Remember the conversation and dragged launcher position across page loads. Default true. */
   persist?: boolean;
+  /** Let visitors drag the floating launcher button inside the viewport. Default true. */
+  draggable?: boolean;
   hideBranding?: boolean;
   /** Where the "Powered by dewee" badge links. Only `https://dewee.sh` and `https://www.dewee.sh` URLs are used. */
   brandingHref?: string;
@@ -208,7 +211,7 @@ interface ViewMessage extends HistoryMessage {
   installCheck?: boolean;
 }
 
-const BOOL_ATTRS = ["show-reasoning", "show-tool-calls", "allow-agent-switch", "open", "persist", "hide-branding", "launcher-avatar", "dom-actions"];
+const BOOL_ATTRS = ["show-reasoning", "show-tool-calls", "allow-agent-switch", "open", "persist", "draggable", "hide-branding", "launcher-avatar", "dom-actions"];
 const ATTRS = [
   "endpoint", "agent", "title", "subtitle", "greeting", "intro", "placeholder", "suggestions", "avatar", "position",
   "mode", "theme", "accent-color", "locale", "gateway-url", "gateway-token", "width", "height", "z-index", "dom-actions-root", "image-origins", "page-context", "context-selector", "exclude-selectors",
@@ -323,6 +326,7 @@ export class DeweeChatElement extends ElementBase {
   };
   /** Business requests (callback form and receipts), apart from the conversation and the takeover. */
   private wr!: WorkRequests;
+  private launcherDrag!: LauncherDragController;
 
   constructor() {
     super();
@@ -1215,6 +1219,7 @@ export class DeweeChatElement extends ElementBase {
       else this.activate();
     }
     document.addEventListener("visibilitychange", this.onVisibility);
+    window.addEventListener("resize", this.onResize);
     this.addEventListener("focusin", this.resumePolling);
     this.addEventListener("focusin", this.onFocusIn);
     // The control plane is checking this install: boot now (even closed) so the check can run.
@@ -1228,8 +1233,10 @@ export class DeweeChatElement extends ElementBase {
 
   disconnectedCallback(): void {
     document.removeEventListener("visibilitychange", this.onVisibility);
+    window.removeEventListener("resize", this.onResize);
     this.removeEventListener("focusin", this.resumePolling);
     this.removeEventListener("focusin", this.onFocusIn);
+    this.launcherDrag?.reset();
     this.stopPolling();
     this.wr.pause();
     this.clearCredentials();
@@ -1314,6 +1321,14 @@ export class DeweeChatElement extends ElementBase {
     return `dewee-webchat:conv:${this.config.endpoint}:${this.config.gatewayUrl || ""}:${this.agentId}`;
   }
 
+  private launcherPosKey(): string | null {
+    return this.config.persist === false ? null : `dewee-webchat:launcher-pos:${this.config.endpoint}`;
+  }
+
+  private readonly onResize = () => {
+    this.launcherDrag?.sync(this.launcherPosKey());
+  };
+
   private onScheme = () => this.applyTheme();
 
   private applyTheme() {
@@ -1353,10 +1368,12 @@ export class DeweeChatElement extends ElementBase {
       const img = document.createElement("img");
       img.src = c.avatar;
       img.alt = "";
+      img.draggable = false;
       e.launcher.appendChild(img);
     }
     e.launcher.insertAdjacentHTML("beforeend", `<span class="badge"></span>`);
     e.launcher.setAttribute("aria-label", s.open);
+    this.launcherDrag.sync(this.launcherPosKey());
     e.close.setAttribute("aria-label", s.close);
     e.close.title = s.close;
     e.newChat.setAttribute("aria-label", s.newChat);
@@ -1449,8 +1466,23 @@ export class DeweeChatElement extends ElementBase {
       emit: (name, detail) => this.emit(name, detail),
       live: () => this.isConnected && document.visibilityState !== "hidden",
     });
+    this.launcherDrag = new LauncherDragController({
+      host: this,
+      button: e.launcher,
+      isEnabled: () => this.config.mode !== "inline" && this.config.draggable !== false,
+      getPositionSide: () => (this.config.position === "bottom-left" ? "bottom-left" : "bottom-right"),
+      readStorage: (k) => store.get(k),
+      writeStorage: (k, v) => store.set(k, v),
+    });
     e.handoffRequest.addEventListener("click", () => { void this.requestHandoff(); });
-    e.launcher.addEventListener("click", () => this.toggle());
+    e.launcher.addEventListener("click", (ev) => {
+      if (this.launcherDrag.consumeClickSuppression()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
+      this.toggle();
+    });
     e.close.addEventListener("click", () => this.close());
     // Follow the stream until the visitor scrolls up; content growth alone fires no scroll event.
     e.log.addEventListener("scroll", () => { this.following = this.nearBottom(); }, { passive: true });

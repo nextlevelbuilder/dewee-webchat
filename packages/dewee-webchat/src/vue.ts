@@ -5,7 +5,7 @@ import { defineDeweeChat, type DeweeChatConfig, type DeweeChatElement, type Page
 const keys = [
   "endpoint", "agent", "title", "subtitle", "greeting", "intro", "placeholder", "suggestions", "avatar", "launcherAvatar",
   "position", "mode", "theme", "accentColor", "locale", "showReasoning", "showToolCalls", "allowAgentSwitch", "open",
-  "persist", "hideBranding", "brandingHref", "blueprintSlug", "utmSource", "brandingCta", "gatewayUrl", "gatewayToken", "width", "height", "zIndex", "actions", "confirm", "getPageContext",
+  "persist", "draggable", "hideBranding", "brandingHref", "blueprintSlug", "utmSource", "brandingCta", "gatewayUrl", "gatewayToken", "width", "height", "zIndex", "actions", "confirm", "getPageContext",
   "maxActionRounds", "actionTimeoutMs", "headers", "fetch", "domActions", "domActionsRoot", "imageOrigins", "pageContext", "contextSelector", "excludeSelectors", "contextProvider",
 ] as const;
 

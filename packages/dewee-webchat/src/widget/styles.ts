@@ -17,6 +17,10 @@ export const styles = /* css */ `
   --dw-height: 640px;
   --dw-z: 2147483000;
   --dw-shadow: 0 24px 64px -16px rgba(27, 31, 75, .28), 0 4px 16px -4px rgba(27, 31, 75, .12);
+  --_dw-sat: env(safe-area-inset-top, 0px);
+  --_dw-sar: env(safe-area-inset-right, 0px);
+  --_dw-sab: env(safe-area-inset-bottom, 0px);
+  --_dw-sal: env(safe-area-inset-left, 0px);
   all: initial;
   font-family: var(--dw-font);
   color: var(--dw-fg);
@@ -45,12 +49,14 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 }
 .launcher:hover { transform: translateY(-2px) scale(1.04); }
 .launcher:focus-visible { outline: 3px solid color-mix(in srgb, var(--dw-accent) 45%, transparent); outline-offset: 3px; }
-.launcher svg { width: 26px; height: 26px; transition: transform .25s, opacity .2s; }
-.launcher img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.launcher svg { width: 26px; height: 26px; transition: transform .25s, opacity .2s; pointer-events: none; }
+.launcher img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; pointer-events: none; -webkit-user-drag: none; }
+:host([data-draggable]) .launcher { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; }
+:host([data-dragging]) .launcher { cursor: grabbing; transition: none; transform: none; }
 :host([data-position="bottom-left"]) .launcher { right: auto; left: 20px; }
 .launcher .badge {
   position: absolute; top: -2px; right: -2px; width: 14px; height: 14px; border-radius: 50%;
-  background: #ff5a7a; border: 2px solid var(--dw-bg); display: none;
+  background: #ff5a7a; border: 2px solid var(--dw-bg); display: none; pointer-events: none;
 }
 :host([data-unread]) .launcher .badge { display: block; }
 

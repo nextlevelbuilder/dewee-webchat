@@ -12,7 +12,22 @@ browser <dewee-chat>  ──HTTPS + SSE──▶  your backend /api/dewee/*  ─
    (visitor token only)                   (holds the integration secret)            (agents, sign-in, limits)
 ```
 
-## Quick start
+## No backend? One script tag
+
+No server of your own (WordPress, Haravan, Sapo, Wix, a static page)? In CCP, create a **Website
+chat** with **No backend needed**, list the sites it may answer on, and paste the tag the page shows:
+
+```html
+<script src="https://webchat-cdn.dewee.sh/dewee-webchat@0.5.0-beta.7/dewee-webchat.js"
+        data-endpoint="https://app.dewee.sh/api/public/webchat/hosted/wci_…" defer></script>
+```
+
+CCP keeps the integration secret and answers the widget itself, with the same origin checks and
+rate limits. Visitors chat anonymously; for signed-in users, use your own backend (below). Use
+**Check on my website** in CCP to confirm the widget, the session and a reply. Contract:
+[dewee `docs/public-webchat-ingress-contract.md` §1.11](https://github.com/nextlevelbuilder/dewee/blob/dev/docs/public-webchat-ingress-contract.md).
+
+## Quick start (your own backend)
 
 ```bash
 npm i dewee-webchat

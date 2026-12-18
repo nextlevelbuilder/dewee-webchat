@@ -3,6 +3,9 @@
 The widget talks to a backend mounted at one base path (default `/api/dewee`). Any backend that
 implements these four routes works with the widget — the Node/Workers handler in
 `dewee-webchat/server` and the single-file PHP backend in `php/` both do.
+Dewee CCP also serves this contract for a website with no backend of its own (a CCP Website chat
+with "No backend needed"): the widget's `data-endpoint` is then
+`https://<CCP>/api/public/webchat/hosted/<integration id>`, cross-origin, anonymous visitors only.
 
 Errors always use `{"error": {"message": string, "code": string}}` with a matching HTTP status.
 Identity errors of [signed-in users](#signed-in-users) add `remediation`.

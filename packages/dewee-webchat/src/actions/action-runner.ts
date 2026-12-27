@@ -124,6 +124,8 @@ export interface RunCallOptions {
   /** Cancels the whole chain (Stop / new conversation). */
   signal: AbortSignal;
   timeoutMs?: number;
+  /** Avoid echoing untrusted field names into native read errors. */
+  privateErrors?: boolean;
   onStatus?: (status: ActionCallStatus) => void;
 }
 
@@ -135,7 +137,7 @@ export async function runActionCall(call: ParsedCall, o: RunCallOptions): Promis
   const action = o.registry.get(call.name);
   if (!action) return fail(`Unknown action "${call.name}". Available: ${o.registry.names().join(", ") || "none"}`);
   const invalid = validateJsonSchema(call.args, action.parameters ?? { type: "object" });
-  if (invalid) return fail(`Invalid arguments: ${invalid}`);
+  if (invalid) return fail(o.privateErrors ? "Invalid arguments" : `Invalid arguments: ${invalid}`);
 
   if (needsConfirmation(action.sensitivity)) {
     o.onStatus?.("awaiting-confirmation");

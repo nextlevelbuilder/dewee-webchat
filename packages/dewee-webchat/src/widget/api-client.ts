@@ -540,10 +540,16 @@ export class ApiClient {
     onEvent: (e: ChatStreamEvent) => void,
     signal?: AbortSignal,
     onHeld?: (held: HeldChatResponse) => void,
+    /** A document-bound turn must still belong to the same visitor after async headers resolve. */
+    stillCurrent?: () => boolean,
   ): Promise<void> {
     await this.ensureSession();
-    let res = await this.request(this.url("chat"), { method: "POST", headers: await this.headers(true), body: JSON.stringify(input), signal });
-    if (res.status === 401 && !input.credentialRequestId) {
+    const headers = await this.headers(true);
+    if (stillCurrent && !stillCurrent()) throw new DOMException("Cancelled", "AbortError");
+    let res = await this.request(this.url("chat"), { method: "POST", headers, body: JSON.stringify(input), signal,
+      ...(stillCurrent ? { redirect: "error" } : {}) });
+    if (res.status === 401 && stillCurrent) this.forgetSession();
+    if (res.status === 401 && !input.credentialRequestId && !stillCurrent) {
       const before = this.visitorId();
       this.forgetSession();
       await this.ensureSession();

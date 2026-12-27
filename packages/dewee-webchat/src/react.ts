@@ -41,7 +41,7 @@ export const DeweeChat = forwardRef<DeweeChatElement | null, DeweeChatProps>(fun
   handlersRef.current = handlers;
   useImperativeHandle(ref, () => el.current!, []);
 
-  const configKey = JSON.stringify({ ...config, imageOrigins: imageOrigins ?? [] });
+  const configKey = JSON.stringify({ ...config, webMcp: config.webMcp ?? false, imageOrigins: imageOrigins ?? [] });
   useEffect(() => {
     defineDeweeChat();
     el.current?.configure(JSON.parse(configKey));

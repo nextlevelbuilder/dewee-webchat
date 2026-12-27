@@ -1,5 +1,6 @@
 // <dewee-chat> — framework-agnostic chat widget (Shadow DOM, zero dependencies).
 import { isAdmissionErrorCode, isIdentityErrorCode, isLinkErrorCode, type ActionSensitivity, type AgentInfo, type ChatRequestBody, type ChatStreamEvent, type HandoffControl, type HeldChatResponse, type HistoryMessage, type LinkResponse, type PublicConfig, type ToolCallView } from "../protocol";
+import { WebMcpTurn, type WebMcpOptions } from "../actions/webmcp";
 import { ActionRegistry, runActionCall, type ActionCallStatus, type ActionConfirmHook, type PageAction, type PageActionInfo } from "../actions/action-runner";
 import {
   formatActionResults,
@@ -119,6 +120,8 @@ export interface DeweeChatConfig {
   zIndex?: number;
   /** Page actions the agent may invoke. Replaces the set previously passed through this option. */
   actions?: PageAction[];
+  /** Opt in to explicitly approved public reads from the current top-level document. Default off. */
+  webMcp?: WebMcpOptions | false;
   /** Approval for `mutate`/`destructive` actions. Default: the built-in confirm dialog. Only `true` approves. */
   confirm?: ActionConfirmHook;
   /** Small, host-redacted snapshot of page state sent with every message (max 4 KB as JSON). */
@@ -182,6 +185,7 @@ interface ViewRefs {
 }
 
 interface ViewMessage extends HistoryMessage {
+  webMcp?: boolean;
   status?: "streaming" | "done" | "error";
   startedAt?: number;
   thinkingMs?: number;
@@ -309,6 +313,7 @@ export class DeweeChatElement extends ElementBase {
   private strings: Strings = pickStrings();
   private mql: MediaQueryList | null = null;
   private registry = new ActionRegistry();
+  private webMcp?: WebMcpTurn;
   private propActionNames = new Set<string>();
   private hooks: Pick<DeweeChatConfig, "confirm" | "getPageContext" | "headers" | "fetch" | "domActionsRoot" | "contextProvider"> = {};
   /** Built-in DOM actions, created on first use when `domActions` is on (keeps the snapshot refs). */
@@ -355,6 +360,7 @@ export class DeweeChatElement extends ElementBase {
   configure(partial: Partial<DeweeChatConfig>): void {
     const { actions, confirm, getPageContext, headers, fetch, domActionsRoot, contextProvider, ...rest } = partial;
     const has = (k: BehaviorKey) => Object.prototype.hasOwnProperty.call(partial, k);
+    if ((has("headers") && this.hooks.headers !== headers) || (has("fetch") && this.hooks.fetch !== fetch)) this.webMcp?.close();
     if (has("actions")) this.setPropActions(actions ?? []);
     if (has("confirm")) this.hooks.confirm = confirm;
     if (has("getPageContext")) this.hooks.getPageContext = getPageContext;
@@ -366,6 +372,7 @@ export class DeweeChatElement extends ElementBase {
       else this.hooks.domActionsRoot = domActionsRoot;
     }
     if (!Object.keys(rest).length) return;
+    if ("webMcp" in rest || "endpoint" in rest || "agent" in rest || "gatewayUrl" in rest || "gatewayToken" in rest) this.webMcp?.close();
     this.overrides = { ...this.overrides, ...rest };
     if (this.els) this.applyConfig(); // otherwise applied on connect
   }
@@ -373,6 +380,7 @@ export class DeweeChatElement extends ElementBase {
   /** Adds or replaces page actions the agent may invoke. Throws TypeError on an invalid definition. */
   registerActions(actions: PageAction | PageAction[]): void {
     this.registry.register(actions);
+    if (this.webMcp && this.registry.names().some(n => this.webMcp?.has(n))) this.webMcp.close();
   }
 
   /** Removes a page action. Returns false when it was not registered. */
@@ -383,11 +391,11 @@ export class DeweeChatElement extends ElementBase {
 
   /** Extra request headers (property only; same as `configure({ headers })`). */
   get headers(): RequestHeadersOption | undefined { return this.hooks.headers; }
-  set headers(v: RequestHeadersOption | undefined) { this.hooks.headers = v; }
+  set headers(v: RequestHeadersOption | undefined) { this.configure({ headers: v }); }
 
   /** Custom fetch for widget requests (property only; same as `configure({ fetch })`). */
   get fetch(): typeof fetch | undefined { return this.hooks.fetch; }
-  set fetch(v: typeof fetch | undefined) { this.hooks.fetch = v; }
+  set fetch(v: typeof fetch | undefined) { this.configure({ fetch: v }); }
 
   /** Names of the page actions offered to the agent (host actions, then enabled built-ins). */
   get actionNames(): string[] {
@@ -412,7 +420,7 @@ export class DeweeChatElement extends ElementBase {
   private setPropActions(actions: PageAction[]) {
     const next = new Set(actions.map((a) => a.name));
     for (const name of this.propActionNames) if (!next.has(name)) this.registry.unregister(name);
-    if (actions.length) this.registry.register(actions);
+    if (actions.length) this.registerActions(actions);
     this.propActionNames = next;
   }
 
@@ -488,6 +496,34 @@ export class DeweeChatElement extends ElementBase {
     }
     this.els.input.value = "";
     this.autosize();
+    const web = this.beginWebMcp();
+    this.webMcp = web;
+    try {
+      await this.sendWithActions(message, attachment, web);
+    } finally {
+      web?.close();
+      if (this.webMcp === web) this.webMcp = undefined;
+    }
+  }
+
+  private beginWebMcp(): WebMcpTurn | undefined {
+    const { webMcp, endpoint, gatewayUrl, gatewayToken } = this.config;
+    if (!webMcp || gatewayUrl || gatewayToken || this.server?.allowClientCredentials !== false ||
+        (this.server.identity && webMcp.transport !== "ccp") || this.control !== "agent") return;
+    const generation = this.credentialGeneration;
+    const agent = this.agentId;
+    const conversation = this.conversationId;
+    const client = this.client();
+    const { fetch, headers } = this.hooks;
+    const boot = this.bootSeq;
+    return WebMcpTurn.open(webMcp, endpoint, agent, () =>
+      this.isConnected && this.ownerDocument === document && this.bootSeq === boot && this.api === client &&
+      this.hooks.fetch === fetch && this.hooks.headers === headers &&
+      this.control === "agent" && this.credentialGeneration === generation && this.agentId === agent &&
+      this.conversationId === conversation && this.config.endpoint === endpoint);
+  }
+
+  private async sendWithActions(message: string, attachment?: PageContextAttachment, web?: WebMcpTurn) {
     // Agent turn, then (when the answer calls page actions) run them and send the results back,
     // at most `maxActionRounds` times per visitor message.
     let next: { message: string; hidden: boolean } | null = { message, hidden: false };
@@ -496,10 +532,18 @@ export class DeweeChatElement extends ElementBase {
       if (/MEM-[A-Z2-7]{16}/i.test(next.message) || (attachment && /MEM-[A-Z2-7]{16}/i.test(JSON.stringify(attachment)))) {
         this.showNotice(this.strings.memberLinkPrivate); break;
       }
-      const reply = await this.runTurn(next.message, next.hidden, round === 0 ? attachment : undefined);
+      if (web?.enabled && !web.active) break;
+      const reply = await this.runTurn(next.message, next.hidden, round === 0 ? attachment : undefined, undefined, web);
       next = null;
-      if (last || reply.status !== "done" || reply.stopped || reply.dropped || !this.actionRegistry().size) break;
-      const { calls } = parseDirectives(reply.content);
+      if (last || reply.status !== "done" || reply.stopped || reply.dropped ||
+          (!web?.enabled && !this.actionRegistry().size)) break;
+      let { calls } = parseDirectives(reply.content);
+      if (web?.enabled && !web.ready) {
+        if (!web.sameChat) break;
+        // Revocation affects only native reads. A host action may itself change
+        // the tool list. Never route a stale call to a same-name replacement.
+        calls = calls.filter(c => !web!.has(c.name) && this.actionRegistry().get(c.name));
+      }
       if (!calls.length) break;
       reply.actions = calls.map((c) => ({ id: c.id, name: c.name, args: c.ok ? c.args : undefined, status: "pending" as const }));
       const limit = this.config.maxActionRounds ?? 5;
@@ -510,13 +554,16 @@ export class DeweeChatElement extends ElementBase {
         break;
       }
       this.updateMessage(reply);
-      const { results, stopped } = await this.runActions(reply, calls);
+      const { results, stopped } = await this.runActions(reply, calls, web);
       // Stop ends the chain, with one exception: a write that was already running may have taken
       // effect. The agent and the stored history must learn it is unconfirmed, or the next turn
       // offers to do it again and a reload shows it as never run. That report is the last turn.
       if (stopped && !results.some((r) => r.status === "unknown")) break;
       last = stopped;
-      next = { message: formatActionResults(results, this.server?.maxMessageLength ?? 4000), hidden: true };
+      const report = web?.enabled && !web.active ? results.filter(r => !web!.has(r.name)) : results;
+      if (!report.length || (web?.enabled && !web.sameChat)) break;
+      if (web?.enabled && !web.active) web = undefined;
+      next = { message: formatActionResults(report, this.server?.maxMessageLength ?? 4000), hidden: true };
     }
   }
 
@@ -524,7 +571,7 @@ export class DeweeChatElement extends ElementBase {
    * One request/response with the agent. `check`: the install check's test turn, in its own conversation
    * (never persisted, never the visitor's), with no page context or action manifest.
    */
-  private async runTurn(message: string, hidden: boolean, attachment?: PageContextAttachment, check?: { nonce: string; conversationId: string }): Promise<ViewMessage> {
+  private async runTurn(message: string, hidden: boolean, attachment?: PageContextAttachment, check?: { nonce: string; conversationId: string }, web?: WebMcpTurn): Promise<ViewMessage> {
     const generation = this.credentialGeneration;
     const conversationId = check ? check.conversationId : this.conversationId;
     this.pushMessage({ role: "user", content: message, hidden });
@@ -539,15 +586,30 @@ export class DeweeChatElement extends ElementBase {
     try {
       // The session decides which backend conversation (visitor) the page-action ack belongs to.
       if (this.diag.state("session") !== "ok") this.setCheck("session", "pending");
-      await this.client().ensureSession();
+      const session = await this.client().ensureSession();
+      const policy = this.config.webMcp;
+      if (web && !hidden && (!session.verified || (policy && policy.transport === "ccp"))) {
+        web.bindVisitor(session.visitorId, () => this.api?.visitorId());
+        await web.discover(this.actionRegistry());
+      }
+      if (web?.enabled) {
+        if (!web.active) throw new DOMException("Cancelled", "AbortError");
+        web.reset();
+        reply.webMcp = true;
+      }
       sessionOpen = true;
       this.setCheck("session", "ok");
       if (!hidden) this.setCheck("reply", "pending");
       let held: HeldChatResponse | undefined;
       const body = check
         ? { message, agent: this.agentId, conversationId, check: check.nonce }
-        : { ...this.chatBody(message), ...(attachment ? { page_context: attachment } : {}) };
-      await this.client().chat(body, (e) => { if (generation === this.credentialGeneration) this.onStreamEvent(reply, e); }, this.running!.signal, (h) => { held = h; });
+        : { ...this.chatBody(message, web), ...(attachment ? { page_context: attachment } : {}) };
+      await this.client().chat(body, (e) => {
+        if (web?.enabled && e.type === "start") web.start(e.agent, e.conversationId, conversationId);
+        if (generation === this.credentialGeneration) this.onStreamEvent(reply, e);
+        if (web?.enabled && e.type === "done") web.complete(e.content === reply.content);
+        else if (web?.ready) web.close();
+      }, this.running!.signal, (h) => { held = h; }, web?.enabled ? () => web.active : undefined);
       // On a takeover backend a run with nothing to show can be the agent asking for a person with its
       // tool: the history read after the turn says whether a takeover started.
       if (!check && !held && !reply.yielded && reply.status !== "error" && this.server?.humanHandoff === true && !reply.content.trim() && !reply.toolCalls?.length && this.credentialCards.size === cards) reply.yielded = "empty";
@@ -601,9 +663,10 @@ export class DeweeChatElement extends ElementBase {
     return reply;
   }
 
-  private chatBody(message: string): ChatRequestBody & { agent: string; conversationId: string } {
+  private chatBody(message: string, web?: WebMcpTurn): ChatRequestBody & { agent: string; conversationId: string } {
     const body: ChatRequestBody & { agent: string; conversationId: string } = { message, agent: this.agentId, conversationId: this.conversationId };
-    const registry = this.actionRegistry();
+    const base = this.actionRegistry();
+    const registry = web?.registry(base) ?? base;
     if (registry.size) {
       body.actions = registry.manifest();
       const visitor = this.client().visitorId();
@@ -652,23 +715,28 @@ export class DeweeChatElement extends ElementBase {
   }
 
   /** Executes the calls of one answer in order. `stopped` says the visitor stopped the chain. */
-  private async runActions(reply: ViewMessage, calls: ParsedCall[]): Promise<{ results: ActionResult[]; stopped: boolean }> {
+  private async runActions(reply: ViewMessage, calls: ParsedCall[], web?: WebMcpTurn): Promise<{ results: ActionResult[]; stopped: boolean }> {
     const ctrl = new AbortController();
     this.setRunning(ctrl);
     const results: ActionResult[] = [];
     const base = { agent: this.agentId, conversationId: this.conversationId };
-    const registry = this.actionRegistry();
+    const manual = this.actionRegistry();
+    const registry = web?.registry(manual) ?? manual;
     try {
       for (const [i, call] of calls.entries()) {
+        if (web?.enabled && !web.sameChat) break;
+        const native = web?.has(call.name);
+        if (native && !web?.ready) continue;
         const view = reply.actions![i];
         const sensitivity = call.ok ? registry.get(call.name)?.sensitivity : undefined;
-        const args = call.ok ? call.args : undefined;
+        const args = call.ok && !native ? call.args : undefined;
         this.emit("dewee:action", { phase: "start", id: call.id, name: call.name, sensitivity, args, ...base } satisfies ActionEventDetail);
         const r = await runActionCall(call, {
           registry,
           confirm: (action, a) => this.confirmAction(registry, action, a, ctrl.signal),
           signal: ctrl.signal,
           timeoutMs: this.config.actionTimeoutMs,
+          privateErrors: native,
           ...base,
           onStatus: (status) => {
             view.status = status;
@@ -678,7 +746,7 @@ export class DeweeChatElement extends ElementBase {
         if (r.error) view.error = r.error;
         this.updateMessage(reply);
         results.push(r);
-        this.emit("dewee:action", { phase: "result", id: r.id, name: r.name, sensitivity, args, status: r.status, result: r.result, error: r.error, ...(r.code ? { code: r.code } : {}), ...base } satisfies ActionEventDetail);
+        this.emit("dewee:action", { phase: "result", id: r.id, name: r.name, sensitivity, args, status: r.status, result: native ? undefined : r.result, error: r.error, ...(r.code ? { code: r.code } : {}), ...base } satisfies ActionEventDetail);
       }
     } finally {
       this.setRunning(null);
@@ -1005,6 +1073,7 @@ export class DeweeChatElement extends ElementBase {
 
   /** Stops the running reply. */
   stop(): void {
+    this.webMcp?.close();
     this.running?.abort();
   }
 
@@ -2121,7 +2190,7 @@ export class DeweeChatElement extends ElementBase {
     v.trace.hidden = !v.trace.childElementCount;
 
     // content (page action directives are hidden; their calls render as chips below)
-    const shown = this.actionRegistry().size || m.actions ? stripDirectives(m.content) : m.content;
+    const shown = this.actionRegistry().size || m.actions || m.webMcp ? stripDirectives(m.content) : m.content;
     const typing = m.status === "streaming" && !shown;
     v.md.hidden = !typing && !shown && !!m.actions?.length;
     const mdKey = JSON.stringify([shown, typing, m.status === "streaming", c.endpoint, c.imageOrigins, this.strings.thinking]);

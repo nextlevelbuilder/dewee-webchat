@@ -1,6 +1,6 @@
 // Usage and evidence scope in docs/webmcp-g0.md. No request rewriting or fake agents.
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
 
@@ -11,13 +11,38 @@ const native = process.argv.includes("--native");
 const manual = !native || process.argv.includes("--manual");
 if (!CHROME || (!probe && !CHAT_ENDPOINT)) throw new Error("Set CHROME and CHAT_ENDPOINT");
 
+// --adapter exercises the package itself, without the G0 fixture's local adapter.
+const adapter = process.argv.includes("--adapter");
+const invalidate = process.argv.includes("--invalidate");
+if (invalidate && (!adapter || manual)) throw new Error("--invalidate needs --adapter --native");
+const esm = process.argv.includes("--esm");
+const agent = process.env.CHAT_AGENT;
+const transport = process.env.CHAT_TRANSPORT;
+if (esm && !adapter) throw new Error("--esm needs --adapter");
+if (adapter && (!agent || !["ccp", "hosted"].includes(transport) || probe)) {
+  throw new Error("--adapter requires CHAT_AGENT, CHAT_TRANSPORT=ccp|hosted and live chat");
+}
+if (CHAT_ENDPOINT) {
+  const url = new URL(CHAT_ENDPOINT);
+  if (url.username || url.password || url.search || url.hash) throw new Error("Use a public widget URL without credentials");
+}
+const exampleRoot = new URL(adapter ? "../webmcp/" : "./", import.meta.url);
 const routes = new Map([
-  ["/", ["text/html", await readFile(new URL("index.html", import.meta.url))]],
-  ["/inventory.js", ["text/javascript", await readFile(new URL("inventory.js", import.meta.url))]],
+  ["/", ["text/html", await readFile(new URL("index.html", exampleRoot))]],
+  ["/inventory.js", ["text/javascript", await readFile(new URL("inventory.js", exampleRoot))]],
   ["/dewee-webchat.js", ["text/javascript", await readFile(new URL("../../packages/dewee-webchat/dist/dewee-webchat.js", import.meta.url))]],
   ["/endpoint", ["text/plain", CHAT_ENDPOINT || "/unused"]],
   ["/next", ["text/html", "<!doctype html><title>New document</title>"]],
 ]);
+if (adapter) {
+  routes.set("/settings", ["application/json", JSON.stringify({ endpoint: CHAT_ENDPOINT, agent, transport, esm })]);
+  const dist = new URL("../../packages/dewee-webchat/dist/", import.meta.url);
+  for (const name of await readdir(dist)) {
+    if (/^(index|chunk-[A-Z0-9]+)\.js$/.test(name)) {
+      routes.set("/" + name, ["text/javascript", await readFile(new URL(name, dist))]);
+    }
+  }
+}
 const server = createServer((req, res) => {
   const route = req.headers.host === "127.0.0.1:4181" && routes.get(req.url);
   if (!route) return res.writeHead(404).end();
@@ -26,14 +51,25 @@ const server = createServer((req, res) => {
 await new Promise(resolve => server.listen(4181, "127.0.0.1", resolve));
 let browser;
 try {
+  await run();
+} finally {
+  await browser?.close();
+  server.close();
+}
+
+async function run() {
   browser = await chromium.launch({ executablePath: CHROME, args: native ? ["--enable-features=WebMCP"] : [] });
-  const page = await browser.newPage();
+  const context = await browser.newContext();
+  const page = await context.newPage();
   page.on("pageerror", error => console.error("Page error", error.name));
   const turns = [];
   const acknowledgements = [];
+  const started = new Map();
+  const latencyMs = [];
   page.on("response", res => {
     if (res.request().method() !== "POST" || !new URL(res.url()).pathname.endsWith("/chat")) return;
     acknowledgements.push(res.text().then(text => {
+      latencyMs.push(Date.now() - started.get(res.request()));
       for (const line of text.split("\n")) {
         if (!line.startsWith("data:")) continue;
         const event = JSON.parse(line.slice(5));
@@ -44,16 +80,36 @@ try {
   page.on("request", req => {
     if (req.method() !== "POST" || !new URL(req.url()).pathname.endsWith("/chat")) return;
     const { actions, actionsHash, message } = req.postDataJSON();
-    turns.push({ manifestBytes: Buffer.byteLength(JSON.stringify(actions ?? [])), hash: Boolean(actionsHash),
+    started.set(req, Date.now());
+    turns.push({ names: actions?.map(a => a.name), unexpected: /UNTRUSTED_METADATA|UNAPPROVED_RESULT/.test(req.postData()),
+      manifestBytes: Buffer.byteLength(JSON.stringify(actions ?? [])), hash: Boolean(actionsHash),
       result: message.startsWith("```dewee-action-result"), writeListed: actions?.some(a => a.name === "set_stock") });
   });
   const origin = "http://127.0.0.1:4181";
   await page.goto(origin);
   await page.waitForFunction(() => window.fixture);
+  // A second embed in the same browser has the same origin and tool names,
+  // but a different document, stock count and invocation counters.
+  const sibling = adapter ? await context.newPage() : undefined;
+  if (sibling) {
+    await sibling.goto(origin);
+    await sibling.waitForFunction(() => window.fixture);
+    await page.bringToFront();
+  }
   const before = await page.evaluate(() => fixture.snapshot());
   console.log({ version: browser.version(), native, ...before });
   const action = manual ? "manual_stock" : "check_stock";
-  assert.deepEqual(before.actions, manual ? ["manual_stock"] : ["manual_stock", "check_stock"]);
+  assert.deepEqual(before.actions, manual || adapter ? ["manual_stock"] : ["manual_stock", "check_stock"]);
+  if (invalidate) {
+    // Change route between an actual live model directive and the handler microtask.
+    await page.evaluate(() => {
+      fixture.chat.addEventListener("dewee:action", ({ detail }) => {
+        if (detail.phase === "start" && detail.name === "check_stock") {
+          history.pushState(null, "", "/changed");
+        }
+      });
+    });
+  }
   if (!probe) {
     const start = Date.now();
     const question = `Use the ${action} page action once with sku G0. How many are in stock? Reply with the stock count after getting the result.`;
@@ -65,8 +121,27 @@ try {
       : "";
     await page.evaluate(text => fixture.chat.send(text), question + guidance + example);
     const result = await page.evaluate(() => fixture.snapshot());
-    console.log({ elapsedMs: Date.now() - start, turns, ...result });
-    assert.deepEqual(result.counts, { native: +!manual, write: 0, manual: +manual });
+    console.log({ elapsedMs: Date.now() - start, adapter, esm, latencyMs, turns, ...result });
+    for (const turn of turns) {
+      assert.deepEqual(turn.names, manual ? ["manual_stock"] : ["manual_stock", "check_stock"]);
+      assert.equal(turn.unexpected, false);
+    }
+    if (sibling) {
+      const other = await sibling.evaluate(() => fixture.snapshot());
+      assert.deepEqual(other.counts, { native: 0, write: 0, manual: 0, other: 0 });
+      assert.equal(other.hidden, 0);
+      await sibling.close();
+      console.log("Other tab executed zero actions.");
+    }
+    if (invalidate) {
+      assert.equal(page.url(), origin + "/changed");
+      assert.deepEqual(result.counts, { native: 0, write: 0, manual: 0, other: 0 });
+      assert.equal(result.hidden, 0);
+      assert.equal(turns.length, 1);
+      console.log("Live check_stock directive invalidated before execution.");
+      return;
+    }
+    assert.deepEqual(result.counts, { ...(adapter && { other: 0 }), native: +!manual, write: 0, manual: +manual });
     assert.equal(result.hidden, 1);
     assert.equal(turns.length, 2);
     assert.equal(turns[1].result, true);
@@ -89,12 +164,12 @@ try {
     const visible = await page.locator("dewee-chat .log").innerText();
     assert.ok(!/```dewee-action-result|\[\[dewee-page/.test(visible));
     assert.equal(await page.locator("dewee-chat .log .user:visible").count(), 1);
-    assert.deepEqual((await page.evaluate(() => fixture.snapshot())).counts, { native: 0, write: 0, manual: 0 });
+    assert.deepEqual((await page.evaluate(() => fixture.snapshot())).counts, { ...(adapter && { other: 0 }), native: 0, write: 0, manual: 0 });
     console.log({ restored: true, hiddenResultsVisible: false, replayCalls: 0 });
   }
   if (native && !manual) {
     await page.evaluate(() => fixture.revoke());
-    await page.waitForFunction(() => !fixture.chat.actionNames.includes("check_stock"));
+    if (!adapter) await page.waitForFunction(() => !fixture.chat.actionNames.includes("check_stock"));
   }
   if (!probe) {
     await page.evaluate(() => fixture.chat.send("Say hello in one sentence. No tools needed."));
@@ -102,9 +177,10 @@ try {
     const refreshed = hash !== await acknowledgements[0];
     assert.ok(hash && turns[2].hash);
     assert.equal(refreshed, !manual);
+    assert.deepEqual(turns[2].names, ["manual_stock"]);
     assert.equal(turns[2].manifestBytes < turns[0].manifestBytes, !manual);
     const after = await page.evaluate(() => fixture.snapshot());
-    assert.deepEqual(after.counts, { native: 0, write: 0, manual: 0 });
+    assert.deepEqual(after.counts, { ...(adapter && { other: 0 }), native: 0, write: 0, manual: 0 });
     assert.equal(after.replies.length, 1);
     assert.equal(after.replies[0].call, false);
     console.log({ refreshed, ...turns[2] });
@@ -136,7 +212,4 @@ try {
     console.log({ emptyAfterNavigation: true, stale });
     if (!manual) assert.deepEqual(stale, { calls: 1, denied: true });
   }
-} finally {
-  await browser?.close();
-  server.close();
 }

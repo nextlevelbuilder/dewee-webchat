@@ -177,6 +177,7 @@ Attributes use kebab-case (`show-reasoning="false"`), `data-*` on the script tag
 | `blueprintSlug` | | Adds `blueprint=<slug>` to the badge link, for embeds that demo a blueprint |
 | `brandingCta` | | `remix` or `try`: adds a localized call to action after the badge ("Powered by dewee · Remix this workflow") |
 | `actions`, `confirm`, `getPageContext` | | [Page actions](#agent-page-actions) (JS/props only) |
+| `webMcp` | `false` | [Opt-in public reads via native WebMCP](https://github.com/nextlevelbuilder/dewee-webchat/blob/main/docs/webmcp.md) (JS only) |
 | `maxActionRounds` | `5` | Automatic action turns per visitor message |
 | `actionTimeoutMs` | `30000` | Per-handler timeout |
 | `domActions` | `false` | [Built-in DOM actions](#built-in-dom-actions): snapshot, scroll, click, fill |

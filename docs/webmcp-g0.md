@@ -68,9 +68,10 @@ Only counts, method names, shapes, status codes and timing are printed.
 
 Stop the runner to close its browser and loopback listener. Discard the disposable integration
 and remove the launch flag. The G0 fixture does not change the distributed widget.
+
 ## G0 decision for #80 and nextlevelbuilder/dewee#5282
 
-**Go for G1** with explicit opt-in on the two tested anonymous CCP transports, the current top-level document and approved public reads only. Keep disabled elsewhere.
+**Go for G1** with explicit opt-in on hosted anonymous and customer CCP (anonymous and the signed-in flow below), the current top-level document and approved public reads only. Keep disabled elsewhere.
 
 Used the real widget IIFE built from 5b0741b, a local disposable Dewee Gateway and CCP, the Node example for the customer backend, and real Qwen3-0.6B inference via llama.cpp. Fresh Chrome for Testing 161.0.8219.4, Playwright Core 1.64.0, secure loopback, no extension or origin trial.
 
@@ -82,6 +83,14 @@ Used the real widget IIFE built from 5b0741b, a local disposable Dewee Gateway a
 | Customer backend | none | 0 / 1 / 0 | 226 + 226 | 11.209 s |
 
 All four runs passed chat → fenced `dewee-action` → one handler → one hidden `dewee-action-result` → reply containing the random stock count. No write listed. First request omitted `actionsHash`, second acknowledged it. Reload restored the same answer from history with zero replays and no visible result fence. After revocation the ordinary next turn acknowledged a new 226-byte manifest. Unflagged ordinary chat retained the original hash.
+
+An additional signed-in customer run on Chrome 161 used a real local workspace with
+synthetic membership, the site’s 0.4.2 Node handler, an identity assertion and the G0
+fixture in the same signed-in document. Gateway recorded a principal on both turns.
+The browser sent 461 + 461 manifest bytes with the second hash acknowledged. The
+native read ran once, the write and manual action zero times. One hidden result
+grounded the final count. This proves public reads through this signed-in path only.
+The private workspace tools and identity credentials were not given to the adapter.
 
 Chrome 159.0.8154.112 (`Tool.window`) and 161 (`Tool.source`) passed separate registration, discovery, direct execution, abort, navigation and stale-reference probes. Chromium 154.0.8037.57 ran a replacement via a stale dictionary. Exclude that API. No tested build exposed WebMCP by default.
 

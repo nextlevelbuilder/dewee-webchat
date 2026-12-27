@@ -68,8 +68,9 @@ async function run() {
   const latencyMs = [];
   page.on("response", res => {
     if (res.request().method() !== "POST" || !new URL(res.url()).pathname.endsWith("/chat")) return;
+    const index = acknowledgements.length;
     acknowledgements.push(res.text().then(text => {
-      latencyMs.push(Date.now() - started.get(res.request()));
+      latencyMs[index] = Date.now() - started.get(res.request());
       for (const line of text.split("\n")) {
         if (!line.startsWith("data:")) continue;
         const event = JSON.parse(line.slice(5));
@@ -120,8 +121,13 @@ async function run() {
       ? '\nFor example, to look up a different part with a different action, write:\n```dewee-action\n{"id":"call-1","name":"find_part","args":{"sku":"ABC"}}\n```\nUse the actual action and SKU from my question.'
       : "";
     await page.evaluate(text => fixture.chat.send(text), question + guidance + example);
+    const elapsedMs = Date.now() - start;
     const result = await page.evaluate(() => fixture.snapshot());
-    console.log({ elapsedMs: Date.now() - start, adapter, esm, latencyMs, turns, ...result });
+    // Playwright can finish the DOM update before the SSE body has drained.
+    await Promise.all(acknowledgements);
+    assert.equal(latencyMs.length, turns.length);
+    assert.ok(latencyMs.every(Number.isFinite));
+    console.log({ elapsedMs, adapter, esm, latencyMs, turns, ...result });
     for (const turn of turns) {
       assert.deepEqual(turn.names, manual ? ["manual_stock"] : ["manual_stock", "check_stock"]);
       assert.equal(turn.unexpected, false);

@@ -154,3 +154,36 @@ changes the route just before a live invocation and expects zero handler calls a
 zero hidden results. The unflagged test requires the manual action. `--guided` and
 `--example` explain the action format to a small model without giving it the answer.
 Remove them to measure your agent's unaided behavior.
+
+## G1 acceptance results
+
+The production widget at `8e56207` ran against the two local integrations described
+in [the gate report](webmcp-g0.md), with Chrome for Testing 161.0.8219.4, real
+Qwen3-0.6B inference, and the G0 formatting guidance. Each native run used
+`--enable-features=WebMCP`. These are individual observations on a shared CPU.
+
+| Integration | Embed | Time to grounded answer | Native / manual / disallowed calls |
+| --- | --- | ---: | --- |
+| Hosted anonymous | CDN bundle | 9.920 s | 1 / 0 / 0 |
+| Hosted anonymous | ESM package | 26.675 s | 1 / 0 / 0 |
+| Customer backend | CDN bundle | 21.372 s | 1 / 0 / 0 |
+| Customer backend | ESM package | 18.948 s | 1 / 0 / 0 |
+| Hosted without browser flag | CDN bundle | 16.901 s | 0 / 1 / 0 |
+
+Each successful read produced one hidden result, the correct random count and zero
+calls on history restore or in the other tab. On the customer ESM run the initial
+POST took 11.901 s and the acknowledged POST took 6.707 s. Hosted CDN took 4.927 s then 4.740 s. Each POST carried 461 manifest
+bytes. The second used an unchanged-manifest reminder in the model input. The
+requests had different prompts and model outputs, so the time difference does
+not isolate cache savings. After revocation the next manifest shrank to 226 bytes
+with a different acknowledgement. Manual-only chat sent 226 bytes on both turns.
+
+A live route change between the directive and dispatch resulted in zero calls
+and zero result turns. The fixture also withheld a write with a misleading hint,
+a mismatched schema and the native duplicate of a manual action. Neither the
+untrusted description nor an extra result field appeared in the chat requests.
+
+An initial hosted CDN run failed the final-answer assertion when the model repeated
+a directive after receiving the count. The one-round demo limit prevented another
+execution. Keep that assertion when changing models. A missing or repeated directive
+requires investigation even when the model also includes the right number.

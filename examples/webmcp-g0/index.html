@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>WebMCP and Website Chat · local G0 fixture</title>
+<h1>Public inventory</h1>
+<p>Ask the chat to check stock for G0.</p>
+<output id="status">Starting…</output>
+<script src="/dewee-webchat.js"></script>
+<script type="module">
+  import { mount } from "./inventory.js";
+  await mount(await (await fetch("/endpoint")).text());
+</script>
+</html>

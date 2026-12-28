@@ -1,4 +1,5 @@
 // Browser client for the dewee-webchat backend HTTP contract.
+import { isActionResultMessage } from "../actions/directives";
 import { parseJobAccessLaunch, type JobAccessLaunch } from "../job-access";
 import { parseCredentialHandoff, parseCredentialRequest, type CredentialHandoff, type CredentialRequestView } from "../credential-request";
 import { parseWorkRequestView, type WorkRequestCreateBody, type WorkRequestCreateResponse, type WorkRequestListBody, type WorkRequestView } from "../work-request";
@@ -36,6 +37,23 @@ const WORK_REQUEST_TIMEOUT_MS = 20_000;
 const RENEW_CODES = new Set(["LINK_EXPIRED", "LINK_REVOKED"]);
 /** Signed-in sessions live minutes to hours: refresh this long before expiry, at most half the lifetime. */
 const VERIFIED_REFRESH_MS = 60_000;
+/** The previous run may still be releasing its session after the terminal event. */
+const CHAT_BUSY_RETRY_DELAYS_MS = [250, 750, 1500] as const;
+
+function waitForChatRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(new DOMException("Chat stopped", "AbortError")); return; }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException("Chat stopped", "AbortError"));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 /** Extra request headers: a static map, or a function evaluated before every request. */
 export type RequestHeadersOption =
@@ -50,6 +68,18 @@ export const RESERVED_HEADERS: readonly string[] = ["content-type", "authorizati
 
 /** A session as held by the client: `obtainedAt` is the browser time it was received. */
 type HeldSession = SessionResponse & { obtainedAt?: number };
+
+/** The authenticated visitor bound to a chat turn, without its bearer credential. */
+export interface ChatVisitor {
+  visitorId: string;
+  verified: boolean;
+}
+
+interface ChatVisitorBinding {
+  expectedVisitor?: ChatVisitor;
+  onAdmitted?: (visitor: ChatVisitor) => void;
+}
+
 
 export interface ApiClientOptions {
   /** Backend base URL, e.g. "/api/dewee" or "https://example.com/api/dewee". */
@@ -540,16 +570,48 @@ export class ApiClient {
     onEvent: (e: ChatStreamEvent) => void,
     signal?: AbortSignal,
     onHeld?: (held: HeldChatResponse) => void,
+    binding?: ChatVisitorBinding,
   ): Promise<void> {
     await this.ensureSession();
-    let res = await this.request(this.url("chat"), { method: "POST", headers: await this.headers(true), body: JSON.stringify(input), signal });
+    let headers = await this.headers(true);
+    let body = JSON.stringify(input);
+    let session = this.session;
+    const post = () => {
+      if (signal?.aborted || this.session !== session || headers.authorization !== `Bearer ${session?.token}`) {
+        throw new DOMException("Chat stopped", "AbortError");
+      }
+      if (binding?.expectedVisitor && (session?.visitorId !== binding.expectedVisitor.visitorId || !!session?.verified !== binding.expectedVisitor.verified)) {
+        throw new ApiError("The visitor changed before the action receipt could be delivered", 401, "IDENTITY_REQUIRED");
+      }
+      return this.request(this.url("chat"), { method: "POST", headers, body, signal });
+    };
+    let res = await post();
     if (res.status === 401 && !input.credentialRequestId) {
-      const before = this.visitorId();
+      const previous = session;
       this.forgetSession();
       await this.ensureSession();
+      headers = await this.headers(true);
+      const changedVisitor = this.visitorId() !== previous?.visitorId || !!this.session?.verified !== !!previous?.verified;
+      // A completed page action's receipt belongs solely to the conversation that requested it.
+      // An expired session can be renewed, but never deliver that receipt to a different visitor.
+      if (changedVisitor && isActionResultMessage(input.message)) await this.parse(res);
       // Another visitor means another backend conversation, which has not seen the action manifest.
-      if (input.actionsHash && this.visitorId() !== before) input = { ...input, actionsHash: undefined };
-      res = await this.request(this.url("chat"), { method: "POST", headers: await this.headers(true), body: JSON.stringify(input), signal });
+      if (input.actionsHash && changedVisitor) input = { ...input, actionsHash: undefined };
+      body = JSON.stringify(input);
+      session = this.session;
+      res = await post();
+    }
+    // This JSON refusal means the request was never admitted. Retrying the exact body can deliver
+    // a completed page action's receipt without running its handler again. Once adopted, a chat is
+    // not idempotent: stream errors and connection failures must never enter this retry loop.
+    for (const delay of CHAT_BUSY_RETRY_DELAYS_MS) {
+      if (res.status !== 409 || input.credentialRequestId || input.check) break;
+      try { await this.parse(res); } catch (error) {
+        if (!(error instanceof ApiError && error.code === "run_in_progress")) throw error;
+      }
+      await waitForChatRetry(delay, signal);
+      headers = await this.headers(true);
+      res = await post();
     }
     if (res.status === 202) {
       const held = await this.parse<{ held?: unknown; control?: unknown }>(res);
@@ -558,6 +620,7 @@ export class ApiClient {
       return;
     }
     if (!res.ok || !res.body) await this.parse(res);
+    if (session) binding?.onAdmitted?.({ visitorId: session.visitorId, verified: !!session.verified });
 
     const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
     let buf = "";

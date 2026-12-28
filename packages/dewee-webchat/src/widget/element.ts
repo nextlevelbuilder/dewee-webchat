@@ -1,6 +1,6 @@
 // <dewee-chat> — framework-agnostic chat widget (Shadow DOM, zero dependencies).
 import { isAdmissionErrorCode, isIdentityErrorCode, isLinkErrorCode, type ActionSensitivity, type AgentInfo, type ChatRequestBody, type ChatStreamEvent, type HandoffControl, type HeldChatResponse, type HistoryMessage, type LinkResponse, type PublicConfig, type ToolCallView } from "../protocol";
-import { WebMcpTurn, type WebMcpOptions } from "../actions/webmcp";
+import { WebMcpTurn, type WebMcpOptions, type WebMcpDiagnostics } from "../actions/webmcp";
 import { ActionRegistry, runActionCall, type ActionCallStatus, type ActionConfirmHook, type PageAction, type PageActionInfo } from "../actions/action-runner";
 import {
   formatActionResults,
@@ -120,9 +120,9 @@ export interface DeweeChatConfig {
   zIndex?: number;
   /** Page actions the agent may invoke. Replaces the set previously passed through this option. */
   actions?: PageAction[];
-  /** Opt in to explicitly approved public reads from the current top-level document. Default off. */
+  /** Opt in to approved public reads and visitor-confirmed changes from this top-level document. Default off. */
   webMcp?: WebMcpOptions | false;
-  /** Approval for `mutate`/`destructive` actions. Default: the built-in confirm dialog. Only `true` approves. */
+  /** Approval for manual `mutate`/`destructive` actions. Default: the built-in confirm dialog. Only `true` approves. */
   confirm?: ActionConfirmHook;
   /** Small, host-redacted snapshot of page state sent with every message (max 4 KB as JSON). */
   getPageContext?: () => unknown;
@@ -446,6 +446,7 @@ export class DeweeChatElement extends ElementBase {
 
   close(): void {
     if (this.config.mode === "inline") return;
+    this.webMcp?.close();
     this.removeAttribute("data-open");
     this.els.launcher.setAttribute("aria-expanded", "false");
     this.emit("dewee:close");
@@ -458,12 +459,13 @@ export class DeweeChatElement extends ElementBase {
   /** Sends a message programmatically (opens the widget first). */
   async send(text: string): Promise<void> {
     const message = text.trim();
-    if (!message || this.running || this.preparingPage || this.cooldown.active) return;
+    if (!message || this.running || this.webMcp || this.preparingPage || this.cooldown.active) return;
     if (/MEM-[A-Z2-7]{16}/i.test(message)) {
       this.els.input.value = ""; this.autosize(); this.showNotice(this.strings.memberLinkPrivate); return;
     }
     if (this.config.mode !== "inline" && !this.hasAttribute("data-open")) this.open();
     await this.activate();
+    if (this.webMcp) return; // another send could have started during activation
     // No backend config: nothing can be sent. The text stays in the composer for after "Try again".
     if (this.diag.state("config") !== "ok") { this.showNotice(this.strings.unavailable); return; }
     let attachment: PageContextAttachment | undefined;
@@ -506,6 +508,17 @@ export class DeweeChatElement extends ElementBase {
     }
   }
 
+  /** Fresh effective grants for locally configured names only. Never calls a website tool. */
+  async webMcpDiagnostics(): Promise<WebMcpDiagnostics> {
+    if (!this.config.webMcp) return { status: "disabled", tools: [] };
+    await this.activate().catch(() => {});
+    if (this.diag.state("config") !== "ok") return { status: "unavailable", tools: [] };
+    const web = this.beginWebMcp();
+    if (!web) return { status: "unsupported", tools: [] };
+    try { return await web.discover(this.actionRegistry()); }
+    finally { web.close(); }
+  }
+
   private beginWebMcp(): WebMcpTurn | undefined {
     const { webMcp, endpoint, gatewayUrl, gatewayToken } = this.config;
     if (!webMcp || gatewayUrl || gatewayToken || this.server?.allowClientCredentials !== false ||
@@ -516,11 +529,11 @@ export class DeweeChatElement extends ElementBase {
     const client = this.client();
     const { fetch, headers } = this.hooks;
     const boot = this.bootSeq;
-    return WebMcpTurn.open(webMcp, endpoint, agent, () =>
+    return WebMcpTurn.open(webMcp, endpoint, agent, client, () =>
       this.isConnected && this.ownerDocument === document && this.bootSeq === boot && this.api === client &&
       this.hooks.fetch === fetch && this.hooks.headers === headers &&
       this.control === "agent" && this.credentialGeneration === generation && this.agentId === agent &&
-      this.conversationId === conversation && this.config.endpoint === endpoint);
+      this.conversationId === conversation && this.config.endpoint === endpoint && this.config.webMcp === webMcp);
   }
 
   private async sendWithActions(message: string, attachment?: PageContextAttachment, web?: WebMcpTurn) {
@@ -540,12 +553,12 @@ export class DeweeChatElement extends ElementBase {
       let { calls } = parseDirectives(reply.content);
       if (web?.enabled && !web.ready) {
         if (!web.sameChat) break;
-        // Revocation affects only native reads. A host action may itself change
+        // Revocation affects only native actions. A host action may itself change
         // the tool list. Never route a stale call to a same-name replacement.
         calls = calls.filter(c => !web!.has(c.name) && this.actionRegistry().get(c.name));
       }
       if (!calls.length) break;
-      reply.actions = calls.map((c) => ({ id: c.id, name: c.name, args: c.ok ? c.args : undefined, status: "pending" as const }));
+      reply.actions = calls.map((c) => ({ id: c.id, name: c.name, args: c.ok && !web?.has(c.name) ? c.args : undefined, status: "pending" as const }));
       const limit = this.config.maxActionRounds ?? 5;
       if (round >= limit) {
         for (const a of reply.actions) Object.assign(a, { status: "error", error: "Automatic action limit reached" });
@@ -559,8 +572,11 @@ export class DeweeChatElement extends ElementBase {
       // effect. The agent and the stored history must learn it is unconfirmed, or the next turn
       // offers to do it again and a reload shows it as never run. That report is the last turn.
       if (stopped && !results.some((r) => r.status === "unknown")) break;
-      last = stopped;
-      const report = web?.enabled && !web.active ? results.filter(r => !web!.has(r.name)) : results;
+      last = stopped || results.some(r => web?.mutation(r.name) && r.status !== "ok");
+      if (web?.enabled) await web.refresh();
+      const report = web?.enabled && !web.ready
+        ? results.filter(r => !web!.has(r.name) || (web!.active && r.status !== "ok"))
+        : results;
       if (!report.length || (web?.enabled && !web.sameChat)) break;
       if (web?.enabled && !web.active) web = undefined;
       next = { message: formatActionResults(report, this.server?.maxMessageLength ?? 4000), hidden: true };
@@ -727,13 +743,18 @@ export class DeweeChatElement extends ElementBase {
         if (web?.enabled && !web.sameChat) break;
         const native = web?.has(call.name);
         if (native && !web?.ready) continue;
+        if (native) web!.begin(call.name, call.id);
         const view = reply.actions![i];
         const sensitivity = call.ok ? registry.get(call.name)?.sensitivity : undefined;
         const args = call.ok && !native ? call.args : undefined;
         this.emit("dewee:action", { phase: "start", id: call.id, name: call.name, sensitivity, args, ...base } satisfies ActionEventDetail);
         const r = await runActionCall(call, {
           registry,
-          confirm: (action, a) => this.confirmAction(registry, action, a, ctrl.signal),
+          confirm: (action, a) => native
+            ? web!.confirm(action.callId, a, ctrl.signal, (info, signal) =>
+                showConfirmDialog(this.els.panel, this.strings, action, a, signal, info))
+            : this.confirmAction(registry, action, a, ctrl.signal),
+          didDispatch: native ? () => web!.dispatched : undefined,
           signal: ctrl.signal,
           timeoutMs: this.config.actionTimeoutMs,
           privateErrors: native,
@@ -743,10 +764,21 @@ export class DeweeChatElement extends ElementBase {
             this.updateMessage(reply);
           },
         });
+        if (native) {
+          await web!.finish(r.status);
+          if (r.status === "unknown" && web!.sameChat) this.showNotice(this.strings.webMcpUnknown);
+        }
         if (r.error) view.error = r.error;
         this.updateMessage(reply);
         results.push(r);
         this.emit("dewee:action", { phase: "result", id: r.id, name: r.name, sensitivity, args, status: r.status, result: native ? undefined : r.result, error: r.error, ...(r.code ? { code: r.code } : {}), ...base } satisfies ActionEventDetail);
+        // Refusal and uncertain outcomes are terminal. A second directive in this
+        // answer (including a DOM fallback) cannot be used to try again.
+        if (web?.mutation(call.name) && r.status !== "ok") {
+          for (const pending of reply.actions!.slice(i + 1)) pending.status = "denied";
+          this.updateMessage(reply);
+          break;
+        }
       }
     } finally {
       this.setRunning(null);
@@ -1073,7 +1105,7 @@ export class DeweeChatElement extends ElementBase {
 
   /** Stops the running reply. */
   stop(): void {
-    this.webMcp?.close();
+    this.webMcp?.stop();
     this.running?.abort();
   }
 

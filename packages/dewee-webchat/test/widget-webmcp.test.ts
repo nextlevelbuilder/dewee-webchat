@@ -3,6 +3,8 @@
 // examples/webmcp-g0/run.mjs and docs/webmcp-g0.md, outside these unit doubles.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { defineDeweeChat, type DeweeChatElement, type WebMcpOptions } from "../src/index";
+import * as dialog from "../src/widget/confirm-dialog";
+import type { WebMcpEvent, WebMcpPolicy } from "../src/webmcp-policy";
 import { parseActionResults } from "../src/actions/directives";
 
 const schema = { type: "object", properties: { sku: { type: "string", enum: ["G0"] } }, required: ["sku"], additionalProperties: false };
@@ -33,10 +35,19 @@ let start: (frame: any) => any;
 let refuse: boolean;
 let truncated: boolean;
 const actions: unknown[] = [];
+const mutation = { ...read, name: "set_filter", sensitivity: "mutate", description: "Filter public products.", effect: "Show selected products only. Clear filters to undo." } as const;
+let policy: WebMcpPolicy;
+let policies: number;
+let audit: WebMcpEvent[];
+let respond: (event: WebMcpEvent) => Promise<Response>;
 
 beforeAll(() => defineDeweeChat());
 beforeEach(() => {
   browser = new ModelContext();
+  policy = { version: 1, enabled: true, revision: "1", agents: { support: { reads: [read.name], mutations: [mutation.name] } } };
+  policies = 0;
+  audit = [];
+  respond = async () => Response.json({ ok: true });
   Object.defineProperty(document, "modelContext", { value: browser, configurable: true });
   vi.stubGlobal("Tool", Tool);
   vi.stubGlobal("ModelContext", ModelContext);
@@ -53,6 +64,18 @@ beforeEach(() => {
       allowAgentSwitch: false, allowClientCredentials: false, maxMessageLength: 4000, version: "test" });
     if (path.endsWith("/session")) return Response.json({ visitorId: "visitor1", token: "t", expiresAt: Date.now() + 3600000 });
     if (path.endsWith("/history")) return Response.json({ messages: [] });
+    if (path.endsWith("/webmcp-policy")) {
+      policies++;
+      expect(init?.cache).toBe("no-store");
+      expect(new Headers(init?.headers).has("authorization")).toBe(false);
+      return policy ? Response.json(policy) : new Response(null, { status: 404 });
+    }
+    if (path.endsWith("/webmcp-event")) {
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer t");
+      const event = JSON.parse(String(init?.body));
+      audit.push(event);
+      return respond(event);
+    }
     if (!path.endsWith("/chat")) return Response.json({});
     const body = JSON.parse(String(init?.body));
     turns.push(body);
@@ -67,6 +90,7 @@ beforeEach(() => {
 afterEach(() => {
   document.body.replaceChildren();
   Reflect.deleteProperty(document, "modelContext");
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
   sessionStorage.clear();
@@ -281,4 +305,177 @@ describe("Website Chat WebMCP", () => {
       expect(parseActionResults(turns[1].message)[0].status).toBe("error");
       expect(JSON.stringify({ turns, actions })).not.toContain("NEVER_SEND");
     });
+});
+
+describe("Website Chat WebMCP governance", () => {
+  function writeWidget() {
+    browser.tools[0].name = mutation.name;
+    browser.tools[0].annotations.readOnlyHint = false;
+    reply = n => n === 1 ? call(mutation.name) : "done";
+    return widget({ ...options(), tools: [mutation] });
+  }
+
+  it("exposes fresh owner-only diagnostics and no website data", async () => {
+    const chat = widget();
+    browser.tools.push(Object.assign(new Tool(), { name: "other_private_tool" }));
+    policy.agents.support.reads.push("other_private_tool");
+    expect(await chat.webMcpDiagnostics()).toEqual({
+      status: "ready", tools: [{ name: read.name, status: "available", reason: "approved" }],
+    });
+    browser.tools[0].inputSchema = {};
+    expect((await chat.webMcpDiagnostics()).tools[0]).toEqual({ name: read.name, status: "stale", reason: "registration_changed" });
+    policy.enabled = false;
+    expect((await chat.webMcpDiagnostics()).tools[0]).toEqual({ name: read.name, status: "denied", reason: "policy" });
+    expect(policies).toBe(3);
+    expect(audit).toHaveLength(0);
+    expect(browser.executeTool).not.toHaveBeenCalled();
+    expect(turns).toHaveLength(0);
+    expect(await widget(false).webMcpDiagnostics()).toEqual({ status: "disabled", tools: [] });
+    vi.stubGlobal("Tool", undefined);
+    expect(await chat.webMcpDiagnostics()).toEqual({ status: "unsupported", tools: [] });
+    expect(policies).toBe(3);
+  });
+
+  it.each(["missing", "agent", "revision", "disabled", "kind", "duplicate"] as const)("fails closed for %s policy", async scenario => {
+    if (scenario === "missing") policy = null as any;
+    if (scenario === "agent") policy.agents = { sales: policy.agents.support };
+    if (scenario === "revision") policy.revision = "bad";
+    if (scenario === "disabled") policy.enabled = false;
+    if (scenario === "kind") policy.agents.support = { reads: [], mutations: [read.name] };
+    if (scenario === "duplicate") policy.agents.support.mutations.push(read.name);
+    await widget().send("check");
+    expect(turns[0].actions).toBeUndefined();
+    expect(browser.executeTool).not.toHaveBeenCalled();
+    expect(audit).toHaveLength(0);
+  });
+
+  it("checks policy again before reads and drops a revoked grant from follow-ups", async () => {
+    const chat = widget();
+    chat.addEventListener("dewee:reply", () => { policy.agents.support.reads = []; });
+    await chat.send("check");
+    expect(browser.executeTool).not.toHaveBeenCalled();
+    expect(turns[0].actions).toHaveLength(1);
+    expect(turns[1].actions).toBeUndefined();
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ kind: "read", outcome: "denied" });
+  });
+
+  it.each(["delete_item", "pay_invoice", "transfer_funds", "checkout"])("blocks %s even with local and remote entries", async name => {
+    const chat = writeWidget();
+    browser.tools[0].name = name;
+    policy.agents.support.mutations = [name];
+    chat.configure({ webMcp: { ...options(), tools: [{ ...mutation, name }] } });
+    await chat.send("check");
+    expect(turns[0].actions).toBeUndefined();
+    expect(browser.executeTool).not.toHaveBeenCalled();
+  });
+
+  it.each(["hidden", "empty", "consequential", "readonly"] as const)("requires a visible effect and matching hints (%s)", async scenario => {
+    const chat = writeWidget();
+    if (scenario === "consequential") browser.tools[0].annotations.consequentialHint = true;
+    if (scenario === "readonly") browser.tools[0].annotations.readOnlyHint = true;
+    if (scenario === "empty" || scenario === "hidden") chat.configure({
+      webMcp: { ...options(), tools: [{ ...mutation, effect: scenario === "hidden" ? "\u202e" : " " }] },
+    });
+    await chat.send("check");
+    expect(turns[0].actions).toBeUndefined();
+    expect(browser.executeTool).not.toHaveBeenCalled();
+  });
+
+  it.each(["synthetic", "deny", "escape", "toolchange", "stop", "navigate"])("refuses %s and never uses manual approval", async scenario => {
+    const chat = writeWidget();
+    const manual = vi.fn(() => true);
+    chat.configure({ confirm: manual });
+    const send = chat.send("change");
+    const find = (sel: string) => chat.shadowRoot!.querySelector<HTMLElement>(sel);
+    await vi.waitFor(() => expect(find(".confirm")).toBeTruthy());
+    expect(find(".confirm-effect")?.textContent).toContain(mutation.effect);
+    expect(find(".confirm-effect")?.textContent).toContain(location.origin);
+    expect(JSON.parse(find(".confirm-args")!.textContent!)).toEqual({ sku: "G0" });
+    if (scenario === "synthetic") find(".allow")!.click();
+    if (scenario === "deny") find(".deny")!.click();
+    if (scenario === "escape") find(".confirm")!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    if (scenario === "toolchange") browser.dispatchEvent(new Event("toolchange"));
+    if (scenario === "stop") chat.stop();
+    if (scenario === "navigate") window.dispatchEvent(new Event("pagehide"));
+    await send;
+    expect(find(".confirm")).toBeNull();
+    expect(browser.executeTool).not.toHaveBeenCalled();
+    expect(manual).not.toHaveBeenCalled();
+    expect(audit.map(e => e.outcome)).toEqual([["synthetic", "escape", "deny"].includes(scenario) ? "denied" : "cancelled"]);
+  });
+
+  it.each(["args", "schema", "approval", "policy", "audit", "expiry"])("invalidates confirmation on changed %s", async scenario => {
+    const chat = writeWidget();
+    vi.spyOn(dialog, "showConfirmDialog").mockImplementation(async (_container, _s, _action, args) => {
+      if (scenario === "args") args.sku = "different";
+      if (scenario === "schema") browser.tools[0].inputSchema = {};
+      if (scenario === "approval") chat.configure({ webMcp: false });
+      if (scenario === "policy") policy.revision = "2";
+      if (scenario === "audit") respond = async () => Response.json({ ok: false });
+      if (scenario === "expiry") vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60001);
+      return true;
+    });
+    await chat.send("change");
+    expect(browser.executeTool).not.toHaveBeenCalled();
+    expect(audit.some(e => e.outcome === "unknown" || e.outcome === "success")).toBe(false);
+  });
+
+  it("refuses a revocation between acknowledgement and dispatch", async () => {
+    const chat = writeWidget();
+    vi.spyOn(dialog, "showConfirmDialog").mockResolvedValue(true);
+    respond = async e => {
+      if (e.outcome === "confirmed") policy.agents.support.mutations = [];
+      return Response.json({ ok: true });
+    };
+    await chat.send("change");
+    expect(audit.map(e => e.outcome)).toEqual(["confirmed", "denied"]);
+    expect(browser.executeTool).not.toHaveBeenCalled();
+  });
+
+  it.each(["ok", "throw", "malformed", "stop", "timeout", "auditTimeout"])("refuses a second write under a fresh ID (%s)", async scenario => {
+    const chat = writeWidget();
+    const confirm = vi.spyOn(dialog, "showConfirmDialog").mockResolvedValue(true);
+    reply = n => n < 3 ? call(mutation.name, { sku: "G0" }, String(n)) : "done";
+    if (scenario === "stop") browser.executeTool.mockImplementation(async () => { chat.stop(); return "{}"; });
+    if (scenario === "throw") browser.executeTool.mockRejectedValue(new Error("NEVER_SEND"));
+    if (scenario === "malformed") browser.executeTool.mockResolvedValue('{"error":"NEVER_SEND"}');
+    if (scenario === "timeout" || scenario === "auditTimeout") chat.configure({ actionTimeoutMs: 30 });
+    if (scenario === "timeout") browser.executeTool.mockImplementation(() => new Promise(() => {}));
+    if (scenario === "auditTimeout") respond = async e => e.outcome === "confirmed" ? new Promise(() => {}) : Response.json({ ok: true });
+    await chat.send("change");
+    const status = scenario === "ok" ? "ok" : scenario === "auditTimeout" ? "error" : "unknown";
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(browser.executeTool).toHaveBeenCalledTimes(scenario === "auditTimeout" ? 0 : 1);
+    expect(parseActionResults(turns[1].message)[0].status).toBe(status);
+    expect(turns[1].actions).toBeUndefined();
+    expect(audit.map(e => e.outcome)).toEqual(["confirmed", status === "ok" ? "success" : status === "error" ? "denied" : "unknown"]);
+    expect(audit[0].correlationId).toBe(audit[1].correlationId);
+    expect(Object.keys(audit[0]).sort()).toEqual(["agent", "correlationId", "kind", "latencyMs", "outcome"]);
+    expect(JSON.stringify({ audit, actions })).not.toMatch(/NEVER_SEND|"sku"|"stock"/);
+    expect(JSON.stringify(turns)).not.toContain("NEVER_SEND");
+    if (status === "unknown") expect(turns).toHaveLength(2);
+  });
+
+  it("does not fall back to a second action after a refused write", async () => {
+    const chat = writeWidget();
+    const handler = vi.fn();
+    chat.registerActions({ name: "manual", sensitivity: "read", description: "Manual", handler });
+    vi.spyOn(dialog, "showConfirmDialog").mockResolvedValue(false);
+    reply = n => n === 1 ? call(mutation.name) + "\n" + call("manual", {}, "fallback") : call("manual");
+    await chat.send("change");
+    expect(handler).not.toHaveBeenCalled();
+    expect(browser.executeTool).not.toHaveBeenCalled();
+    expect(parseActionResults(turns[1].message)[0].status).toBe("denied");
+    expect(turns).toHaveLength(2);
+  });
+
+  it("does not show an obsolete approval after streaming", async () => {
+    const chat = writeWidget();
+    const confirm = vi.spyOn(dialog, "showConfirmDialog").mockResolvedValue(true);
+    chat.addEventListener("dewee:reply", () => { policy.enabled = false; });
+    await chat.send("change");
+    expect(confirm).not.toHaveBeenCalled();
+    expect(browser.executeTool).not.toHaveBeenCalled();
+  });
 });

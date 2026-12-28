@@ -247,6 +247,7 @@ details > summary svg.ic { width: 14px; height: 14px; flex: none; }
 .sens[data-level="destructive"] { color: #c2334f; border-color: color-mix(in srgb, #c2334f 40%, transparent); }
 .confirm-text { margin: 8px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--dw-muted); }
 .confirm-warn { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: #c2334f; }
+.confirm-effect { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dw-fg); line-height: 1.5; }
 .confirm-args {
   margin: 10px 0 0; font-family: var(--dw-mono); font-size: 11.5px; line-height: 1.5; background: var(--dw-surface);
   border: 1px solid var(--dw-border); border-radius: 8px; padding: 8px; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;

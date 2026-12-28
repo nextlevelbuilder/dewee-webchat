@@ -124,7 +124,9 @@ export interface RunCallOptions {
   /** Cancels the whole chain (Stop / new conversation). */
   signal: AbortSignal;
   timeoutMs?: number;
-  /** Avoid echoing untrusted field names into native read errors. */
+  /** A native write has preflight checks inside its handler. Only dispatch can have side effects. */
+  didDispatch?: () => boolean;
+  /** Avoid echoing untrusted field names into native errors. */
   privateErrors?: boolean;
   onStatus?: (status: ActionCallStatus) => void;
 }
@@ -171,7 +173,7 @@ export async function runActionCall(call: ParsedCall, o: RunCallOptions): Promis
     if (ctrl.signal.aborted) {
       const why = o.signal.aborted ? "Cancelled" : "Timed out";
       // The handler was already running: a write may have reached the server before it was stopped.
-      return needsConfirmation(action.sensitivity) ? unknown(`${why} while running; the outcome is not confirmed`) : fail(why);
+      return needsConfirmation(action.sensitivity) && (o.didDispatch?.() ?? true) ? unknown(`${why} while running; the outcome is not confirmed`, o.didDispatch ? "outcome_unknown" : undefined) : fail(why);
     }
     const known = asActionError(e);
     if (!known) {

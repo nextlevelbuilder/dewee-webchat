@@ -1,9 +1,12 @@
 // Experimental Chrome consumer surface verified in docs/webmcp-g0.md. No global
 // registry: each turn owns its handles until the last result or invalidation.
-import { ActionRegistry, type PageAction } from "./action-runner";
+import { ActionError, ActionRegistry, type PageAction } from "./action-runner";
 import { ACTION_LIMITS, ACTION_NAME_RE, normalizeManifest } from "./page-block";
 import { DOM_ACTION_NAMES } from "./dom-actions";
-import type { JsonSchema } from "./json-schema-subset";
+import type { ApiClient } from "../widget/api-client";
+import type { WebMcpEvent, WebMcpPolicy } from "../webmcp-policy";
+import type { ActionResultStatus } from "./directives";
+import { validateJsonSchema, type JsonSchema } from "./json-schema-subset";
 
 export interface WebMcpRead {
   name: string;
@@ -14,13 +17,26 @@ export interface WebMcpRead {
   output: Record<string, "number" | "boolean" | readonly string[]>;
 }
 
+export interface WebMcpMutation extends Omit<WebMcpRead, "sensitivity"> {
+  sensitivity: "mutate";
+  /** Public, host-authored explanation of this reversible change and how to undo it. */
+  effect: string;
+}
+
+type Pin = WebMcpRead | WebMcpMutation;
+
+export interface WebMcpDiagnostics {
+  status: "disabled" | "unsupported" | "ready" | "unavailable";
+  tools: { name: string; status: "available" | "denied" | "stale"; reason: string }[];
+}
+
 export interface WebMcpOptions {
   /** Exact top-level page origin and widget endpoint approved by the owner. */
   origin: string;
   endpoint: string;
   transport: "hosted" | "ccp";
   agent: string;
-  tools: readonly WebMcpRead[];
+  tools: readonly Pin[];
 }
 
 interface Tool {
@@ -63,15 +79,19 @@ function supported(s: unknown): boolean {
   });
 }
 
-function approved(t: WebMcpRead) {
+const label = (s: unknown) => typeof s === "string" && !!s.trim() && s.length <= 256 &&
+  !/[`\[\]\u0000-\u001f\u202a-\u202e\u2066-\u2069]/.test(s);
+
+function approved(t: Pin) {
   return typeof t.name === "string" && ACTION_NAME_RE.test(t.name) && !DOM_ACTION_NAMES.some(n => n === t.name) &&
-    t.sensitivity === "public-read" && typeof t.description === "string" && t.description.length > 0 &&
-    t.description.length <= 256 && !/[`\[\]\u0000-\u001f]/.test(t.description) && supported(t.inputSchema) &&
+    !/delete|destroy|erase|purge|wipe|pay|purchase|checkout|charge|transfer|refund|withdraw|billing/.test(t.name) &&
+    (t.sensitivity === "public-read" || (t.sensitivity === "mutate" && label(t.effect))) &&
+    label(t.description) && supported(t.inputSchema) &&
     record(t.output) && Object.keys(t.output).length > 0 && Object.keys(t.output).length <= 16 &&
     Object.entries(t.output).every(([k, v]) => publicKey(k) && (v === "number" || v === "boolean" || choices(v)));
 }
 
-const unavailable = () => new Error("Public read unavailable");
+const unavailable = () => new Error("Website action unavailable");
 function project(raw: unknown, fields: WebMcpRead["output"]) {
   if (typeof raw !== "string" || raw.length > 8192 || bytes(raw) > 8192) throw unavailable();
   const data: unknown = JSON.parse(raw);
@@ -96,16 +116,39 @@ function bounded<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-function matches(t: Tool, pin: WebMcpRead): boolean {
+function matches(t: Tool, pin: Pin): boolean {
   const hints = t.annotations;
   return ("source" in t ? t.source : t.window) === window && t.origin === location.origin &&
-    hints?.readOnlyHint === true && !hints.consequentialHint && !hints.debugging &&
+    hints?.readOnlyHint === (pin.sensitivity === "public-read") && hints.consequentialHint === false && !hints.debugging &&
     JSON.stringify(t.inputSchema) === JSON.stringify(pin.inputSchema);
+}
+
+function validArgs(args: Record<string, unknown>, pin: Pin) {
+  return !validateJsonSchema(args, pin.inputSchema) && bytes(JSON.stringify(args)) <= 2048 &&
+    Object.values(args).every(x => typeof x !== "number" || (Number.isFinite(x) && !Object.is(x, -0)));
+}
+
+function granted(policy: WebMcpPolicy | null, agent: string, pin: Pin) {
+  const grant = policy?.enabled && policy.agents[agent];
+  return !!grant && grant[pin.sensitivity === "mutate" ? "mutations" : "reads"].includes(pin.name);
+}
+
+interface Attempt {
+  pin: Pin;
+  id: string;
+  correlationId: string;
+  start: number;
+  dispatched: boolean;
+  approved?: { args: string; expires: number };
 }
 
 export class WebMcpTurn {
   private lifetime = new AbortController();
-  private reads = new Map<string, PageAction>();
+  private actions = new Map<string, PageAction>();
+  private revoked = false;
+  private revision?: string;
+  private proposed = false;
+  private attempt?: Attempt;
   private calls = new Set<string>();
   private readonly href = location.href;
   private readonly doc = document;
@@ -114,6 +157,7 @@ export class WebMcpTurn {
 
   private constructor(
     private context: ModelContext,
+    private client: ApiClient,
     private options: WebMcpOptions,
     private unchanged: () => boolean,
     private current: () => boolean,
@@ -125,7 +169,7 @@ export class WebMcpTurn {
     context.addEventListener("toolchange", this.close, opts);
   }
 
-  static open(options: WebMcpOptions, endpoint: string, agent: string, current: () => boolean): WebMcpTurn | undefined {
+  static open(options: WebMcpOptions, endpoint: string, agent: string, client: ApiClient, current: () => boolean): WebMcpTurn | undefined {
     try {
       if (!isSecureContext || top !== window || document.hidden || options.origin !== location.origin ||
           !agent || agent !== options.agent || !endpoint || endpoint !== options.endpoint ||
@@ -139,12 +183,12 @@ export class WebMcpTurn {
       const native = window as Window & { Tool?: typeof Object; ModelContext?: typeof EventTarget };
       const ctx = (document as Document & { modelContext?: ModelContext }).modelContext;
       if (!native.Tool || !native.ModelContext || !(ctx instanceof native.ModelContext) ||
-          typeof ctx.getTools !== "function" || typeof ctx.executeTool !== "function" || !AbortSignal.any) return;
+          typeof ctx.getTools !== "function" || typeof ctx.executeTool !== "function" || !AbortSignal.any || !AbortSignal.timeout || !crypto.randomUUID) return;
       // Snapshot JSON configuration, including reactive framework proxies.
       // A mutated pin cannot silently extend a grant already used by a turn.
       const snapshot = JSON.stringify(options);
       if (bytes(snapshot) > 65536) return;
-      return new WebMcpTurn(ctx, JSON.parse(snapshot), () => JSON.stringify(options) === snapshot,
+      return new WebMcpTurn(ctx, client, JSON.parse(snapshot), () => JSON.stringify(options) === snapshot,
         () => current() && new URL(endpoint, document.baseURI).href === url.href);
     } catch { return; }
   }
@@ -155,12 +199,18 @@ export class WebMcpTurn {
   }
 
   close = () => { this.lifetime.abort(); };
-  has(name: string) { return this.reads.has(name); }
-  get ready() { return this.completed && this.active; }
+  has(name: string) { return this.actions.has(name); }
+  mutation(name: string) { return this.actions.get(name)?.sensitivity === "mutate"; }
+
+  /** A stopped in-flight write still needs one unknown report to the original active chat. */
+  stop() {
+    if (!this.attempt?.dispatched || this.attempt.pin.sensitivity !== "mutate") this.close();
+  }
+  get ready() { return this.completed && this.active && !this.revoked; }
   get sameChat() {
     try { return this.current(); } catch { return false; }
   }
-  get enabled() { return this.reads.size > 0; }
+  get enabled() { return this.actions.size > 0; }
   get active() {
     try {
       return !this.lifetime.signal.aborted && this.sameChat && this.unchanged() &&
@@ -169,41 +219,140 @@ export class WebMcpTurn {
     } catch { return false; }
   }
 
-  async discover(base: ActionRegistry) {
+  private async policy(signal = this.lifetime.signal) {
     try {
-      if (!this.active) return;
-      const tools = await this.list();
-      if (!this.active) return;
-      const manifest = base.manifest();
+      const stop = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+      return await bounded(this.client.webMcpPolicy(stop, () => this.active), stop);
+    } catch { return null; }
+  }
+
+  async discover(base: ActionRegistry): Promise<WebMcpDiagnostics> {
+    const report: WebMcpDiagnostics = { status: "unavailable", tools: [] };
+    const pins = this.options.tools.filter(p => typeof p?.name === "string" && ACTION_NAME_RE.test(p.name));
+    const unavailable = (): WebMcpDiagnostics => ({
+      status: "unavailable", tools: pins.map(p => ({ name: p.name, status: "denied", reason: "unavailable" })),
+    });
+    try {
+      if (!this.active) return unavailable();
+      const policy = await this.policy();
+      if (!policy || !this.active) return unavailable();
+      this.revision = policy.revision;
+      const tools = pins.some(p => granted(policy, this.options.agent, p)) ? await this.list() : [];
       const { Tool } = window as Window & { Tool?: typeof Object };
-      if (!Tool) return;
-      for (const pin of this.options.tools) {
-        if (!pin || !approved(pin) || base.get(pin.name) || this.options.tools.filter(p => p?.name === pin.name).length !== 1) continue;
-        const found = tools.filter(t => t.name === pin.name);
-        if (found.length !== 1 || !(found[0] instanceof Tool) || !matches(found[0], pin)) continue;
-        const entry = { name: pin.name, description: pin.description, sensitivity: "read" as const, parameters: pin.inputSchema };
-        try { normalizeManifest([...manifest, entry]); } catch { continue; }
+      if (!Tool || !this.active) return unavailable();
+      const manifest = base.manifest();
+      for (const pin of pins) {
+        const name = pin.name;
+        const deny = (reason: string, stale = false) =>
+          report.tools.push({ name, status: stale ? "stale" : "denied", reason });
+        if (!approved(pin)) { deny("invalid_pin"); continue; }
+        if (!granted(policy, this.options.agent, pin)) { deny("policy"); continue; }
+        if (base.get(name)) { deny("manual_conflict"); continue; }
+        const found = tools.filter(t => t.name === name);
+        if (!found.length) { deny("missing", true); continue; }
+        if (found.length !== 1 || pins.filter(p => p.name === name).length !== 1) { deny("ambiguous"); continue; }
+        if (!(found[0] instanceof Tool) || !matches(found[0], pin)) { deny("registration_changed", true); continue; }
+        const entry = { name, description: pin.description, sensitivity: pin.sensitivity === "mutate" ? "mutate" as const : "read" as const, parameters: pin.inputSchema };
+        try { normalizeManifest([...manifest, entry]); } catch { deny("manifest_limit"); continue; }
         manifest.push(entry);
-        this.reads.set(pin.name, {
+        report.tools.push({ name, status: "available", reason: "approved" });
+        this.actions.set(name, {
           ...entry,
-          handler: async (args, { callId, signal }) => {
-            if (!this.ready || this.calls.has(callId) || this.calls.size >= 4) throw unavailable();
-            this.calls.add(callId);
-            try {
-              const stop = AbortSignal.any([signal, this.lifetime.signal, AbortSignal.timeout(5000)]);
-              const live = (await this.list(stop)).filter(t => t.name === pin.name);
-              if (!this.active || stop.aborted || live.length !== 1 || !matches(live[0], pin) ||
-                  !matches(found[0], pin) || bytes(JSON.stringify(args)) > 2048 ||
-                  Object.values(args).some(x => typeof x === "number" && !Number.isFinite(x))) throw unavailable();
-              // Invoke only the original reference. Re-discovery never grants a replacement.
-              const raw = await bounded(this.context.executeTool(found[0], args, { signal: stop }), stop);
-              if (!this.active || stop.aborted) throw unavailable();
-              return project(raw, pin.output);
-            } catch { throw unavailable(); }
-          },
+          handler: (args, { callId, signal }) => this.execute(pin, found[0], callId, args, signal),
         });
       }
-    } catch { this.reads.clear(); } // no consumer support: keep the existing registry
+      report.status = "ready";
+      return report;
+    } catch {
+      this.actions.clear();
+      return unavailable();
+    }
+  }
+
+  /** One approval proposal per visitor message, across all automatic rounds and model call IDs. */
+  begin(name: string, id: string) {
+    const pin = this.options.tools.find(p => p?.name === name);
+    this.attempt = undefined;
+    if (!pin || !this.ready || this.calls.has(id) || this.calls.size >= 4) return;
+    this.calls.add(id);
+    if (pin.sensitivity === "mutate") {
+      if (this.proposed) return;
+      this.proposed = true;
+    }
+    this.attempt = { pin, id, correlationId: crypto.randomUUID(), start: Date.now(), dispatched: false };
+  }
+
+  get dispatched() { return !!this.attempt?.dispatched; }
+
+  private async event(a: Attempt, outcome: WebMcpEvent["outcome"], signal?: AbortSignal) {
+    try {
+      const stop = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(3000)]);
+      const current = () => outcome === "confirmed" ? this.ready : this.sameChat;
+      if (!current()) return false;
+      return await bounded(this.client.webMcpEvent({
+        correlationId: a.correlationId, agent: this.options.agent, kind: a.pin.sensitivity === "mutate" ? "mutation" : "read",
+        outcome, latencyMs: Math.min(300000, Math.max(0, Date.now() - a.start)),
+      }, stop, current), stop);
+    } catch { return false; }
+  }
+
+  async finish(status: ActionResultStatus) {
+    const a = this.attempt;
+    this.attempt = undefined;
+    if (a) await this.event(a, status === "ok" ? "success" : status === "unknown" ? "unknown" :
+      !this.active ? "cancelled" : status === "denied" || !a.dispatched ? "denied" : "error");
+  }
+
+  async confirm(id: string, args: Record<string, unknown>, signal: AbortSignal,
+    show: (details: { effect: string; origin: string }, signal: AbortSignal) => Promise<boolean>) {
+    const a = this.attempt;
+    if (!a || a.id !== id || a.pin.sensitivity !== "mutate" || !this.ready || !validArgs(args, a.pin)) return false;
+    const exact = JSON.stringify(args);
+    const expires = Date.now() + 60000;
+    const stop = AbortSignal.any([this.lifetime.signal, signal, AbortSignal.timeout(60000)]);
+    // Policy could have changed while the assistant was streaming its answer.
+    await this.refresh(stop);
+    if (!this.ready || stop.aborted || this.attempt !== a) return false;
+    const accepted = await show({ effect: a.pin.effect, origin: this.options.origin }, stop);
+    if (!accepted || stop.aborted || !this.ready || this.attempt !== a ||
+        Date.now() >= expires || JSON.stringify(args) !== exact) return false;
+    a.approved = { args: exact, expires };
+    return true;
+  }
+
+  private async execute(pin: Pin, original: Tool, id: string, args: Record<string, unknown>, signal: AbortSignal) {
+    const a = this.attempt;
+    if (!a || a.pin !== pin || a.id !== id || a.dispatched || !this.ready) throw unavailable();
+    const write = pin.sensitivity === "mutate";
+    const allowed = () => !write || (a.approved && Date.now() < a.approved.expires && a.approved.args === JSON.stringify(args));
+    try {
+      const stop = AbortSignal.any([signal, this.lifetime.signal, AbortSignal.timeout(5000)]);
+      if (!allowed() || (write && !await this.event(a, "confirmed", stop))) throw unavailable();
+      const policy = await this.policy(stop);
+      if (policy?.revision !== this.revision || !granted(policy, this.options.agent, pin)) {
+        this.revoked = true;
+        throw unavailable();
+      }
+      const live = (await this.list(stop)).filter(t => t.name === pin.name);
+      if (!this.ready || this.attempt !== a || !allowed() || stop.aborted || live.length !== 1 ||
+          !matches(live[0], pin) || !matches(original, pin) || !validArgs(args, pin)) throw unavailable();
+      // Only the original registration can be invoked. Never retry under a fresh name or call ID.
+      a.dispatched = true;
+      const raw = await bounded(this.context.executeTool(original, args, { signal: stop }), stop);
+      if (!this.active || stop.aborted) throw unavailable();
+      return project(raw, pin.output);
+    } catch {
+      if (write && a.dispatched) throw new ActionError("outcome_unknown", "Check whether the change took effect before retrying.", { outcome: "unknown" });
+      throw unavailable();
+    }
+  }
+
+  /** Revoke stale manifests before sending an automatic follow-up turn. */
+  async refresh(signal = this.lifetime.signal) {
+    if (this.revoked || !this.active) return;
+    const policy = await this.policy(signal);
+    this.revoked = policy?.revision !== this.revision ||
+      this.options.tools.some(p => p && this.has(p.name) && !granted(policy, this.options.agent, p));
   }
 
   private async list(signal = this.lifetime.signal) {
@@ -224,14 +373,14 @@ export class WebMcpTurn {
   }
 
   registry(base: ActionRegistry): ActionRegistry {
-    if (!this.enabled || !this.active) return base;
-    if (base.size + this.reads.size > ACTION_LIMITS.maxActions || base.names().some(name => this.has(name))) {
+    if (!this.enabled || !this.active || this.revoked) return base;
+    if (base.size + this.actions.size > ACTION_LIMITS.maxActions || base.names().some(name => this.has(name))) {
       this.close();
       return base;
     }
     const combined = new ActionRegistry();
     combined.register(base.names().map(name => base.get(name)!));
-    combined.register([...this.reads.values()]);
+    combined.register([...this.actions.values()].filter(a => !this.proposed || a.sensitivity !== "mutate"));
     try { normalizeManifest(combined.manifest()); } catch { this.close(); return base; }
     return combined;
   }

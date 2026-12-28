@@ -51,6 +51,7 @@ import {
 } from "./security";
 import { DEAD_SESSION_CODES, IDENTITY_ERRORS } from "./identity-errors";
 import { CcpClient, CcpError, parseCcpOptions, type CcpOptions } from "./ccp-client";
+import { parseWebMcpEvent } from "../webmcp-policy";
 import { resolveTransport } from "./transport-selection";
 import { readChatBody, validPageContext } from "./page-context";
 import { JobAccessRefusal, mintJobAccess } from "./job-access";
@@ -871,6 +872,34 @@ export function createDeweeHandler(options: DeweeHandlerOptions): DeweeHandler {
     const def = o.defaultAgent || staticAgents[0]?.id;
     if (!requested) return def ?? null;
     return staticAgents.some((a) => a.id === requested) ? requested : null;
+  }
+
+  async function handleWebMcp(req: Request, route: "webmcp-policy" | "webmcp-event"): Promise<Response> {
+    if (!ccp) return fail(req, 404, "Not found", "not_found");
+    if (resolveCreds(req).error) return fail(req, 400, "Invalid credentials", "bad_credentials");
+    const ctx = visitorContext(req);
+    if (!ctx.visitorOrigin) return fail(req, 403, "Origin not allowed", "forbidden_origin");
+    if (limiter && !(await limiter(`${route}:${clientIp(req)}`, "preauth"))) return fail(req, 429, "Too many requests", "rate_limited");
+    try {
+      if (route === "webmcp-policy") return json(req, await ccp.webMcpPolicy(ctx));
+      const claims = await visitorFrom(req);
+      if (!claims) return fail(req, 401, "Missing or expired visitor session", "unauthorized");
+      if (idn?.required && !claims.ids) return identityFail(req, "IDENTITY_REQUIRED");
+      const refused = await rebindRefusal(req, claims);
+      if (refused) return refused;
+      const raw = req.body ? await readImageTicketBody(req, 512) : "";
+      if (raw === null) return fail(req, 413, "Request is too long", "too_long");
+      let data: unknown;
+      try { data = JSON.parse(raw); } catch { return fail(req, 400, "Invalid request"); }
+      const event = parseWebMcpEvent(data);
+      if (!event) return fail(req, 400, "Invalid event");
+      const agent = ccpAgentFor(req, claims, event.agent);
+      if (agent instanceof Response) return agent;
+      await ccp.webMcpEvent(ctx, claims.v, sealedEdge(claims), event);
+      return json(req, { ok: true });
+    } catch (e) {
+      return ccpFail(req, e, route);
+    }
   }
 
   async function handleConfig(req: Request): Promise<Response> {
@@ -1699,6 +1728,8 @@ export function createDeweeHandler(options: DeweeHandlerOptions): DeweeHandler {
           return result ?? fail(req, 502, "Image unavailable", "image_unavailable");
         } finally { activeImages--; }
       }
+      if (req.method === "GET" && action === "webmcp-policy") return await handleWebMcp(req, action);
+      if (req.method === "POST" && action === "webmcp-event") return await handleWebMcp(req, action);
       if (req.method === "GET" && action === "config") return await handleConfig(req);
       if (req.method === "POST" && action === "session") return await handleSession(req);
       if (req.method === "POST" && action === "chat") return await handleChat(req);

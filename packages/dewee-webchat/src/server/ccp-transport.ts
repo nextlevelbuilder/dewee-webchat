@@ -6,6 +6,7 @@
 // decide: which agents the integration may use, sign-in mode, whether reasoning and tool activity are
 // shown, quotas, and every authorization of the visitor. Nothing CCP says is passed to a browser
 // verbatim: events and errors are rebuilt from known fields with this module's own messages.
+import { parseWebMcpPolicy, type WebMcpEvent } from "../webmcp-policy";
 import { stripPageBlock } from "../actions/page-block";
 import { parseCredentialRequest, type CredentialRequestView } from "../credential-request";
 import { parseJobAccessLaunch, type JobAccessLaunch } from "../job-access";
@@ -385,6 +386,20 @@ export function createCcpTransport(client: CcpClient, identity?: CcpIdentityDeps
 
   return {
     config: getConfig,
+
+    // Never reuse the general integration config cache. Revocation and origin
+    // scoping must be checked by the control plane on every call.
+    async webMcpPolicy(ctx: VisitorContext) {
+      const policy = parseWebMcpPolicy(await client.json("webmcp-policy", base(ctx)));
+      if (!policy) throw new CcpError(200, "ccp_bad_response", "Invalid WebMCP policy");
+      return policy;
+    },
+
+    async webMcpEvent(ctx: VisitorContext, visitorId: string, sealed: EdgeSession | undefined, event: WebMcpEvent) {
+      const result = await withEdge(ctx, visitorId, sealed, edge =>
+        client.json("webmcp-event", { ...base(ctx), body: event, session: edge.token }));
+      if (result.ok !== true) throw new CcpError(200, "ccp_bad_response", "WebMCP event refused");
+    },
     edgeFor,
     checkedEdgeFor,
 

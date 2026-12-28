@@ -229,6 +229,69 @@ backend treats them like any other action.
 `ref` matches `^e[0-9]{1,4}$` and is valid only with the `generation` of the latest snapshot; older refs
 fail with `status: "error"`.
 
+## Optional WebMCP routes
+
+The [WebMCP adapter](webmcp.md) uses these two routes on CCP hosted chat and the Node/Workers
+CCP handler. Both are optional for ordinary chat. Legacy gateways, older servers and the PHP
+adapter can leave them unavailable. An absent route or invalid policy disables native calls.
+The browser never sends these requests when the adapter is off or the native API is unsupported.
+
+### `GET {base}/webmcp-policy`
+
+Public for the requesting site, without a visitor bearer. The backend uses its own integration
+and the request origin to obtain the effective grants from CCP. A same-origin GET can lack
+`Origin`. In that case the server uses the referrer origin or its own URL. Responses must use
+`Cache-Control: no-store`. The server never forwards a visitor-origin claim from an arbitrary
+request header or JSON field.
+
+```json
+{
+  "version": 1,
+  "revision": "7",
+  "enabled": true,
+  "agents": {
+    "support": { "reads": ["check_stock"], "mutations": ["set_filter"] }
+  }
+}
+```
+
+A revision is a decimal string. The initial policy has revision `"0"`, `enabled: false` and
+empty `agents`. Lists contain distinct Page Action names, at most 32 in total for one agent.
+A grant must also match the local pin, top-level document, approved integration and active agent.
+The widget checks fresh policy at discovery, before displaying a write prompt, before each native
+invocation and before an automatic follow-up. A changed revision invalidates the previous grant.
+A local or CCP refusal takes precedence.
+
+### `POST {base}/webmcp-event`
+
+Requires the same visitor bearer as chat. The handler validates the visitor and forwards an event
+to CCP using the server-side edge session. The JSON request has exactly five fields, at most 512
+bytes in total.
+
+```json
+{
+  "correlationId": "b5a8db3f-65cf-499d-bf7a-fb5529418145",
+  "agent": "support",
+  "kind": "mutation",
+  "outcome": "confirmed",
+  "latencyMs": 145
+}
+```
+
+- `correlationId` is a browser-generated UUID v4 per attempt, independent of model call IDs.
+- `kind` is `read` or `mutation`. An attempt ends with `success`, `denied`, `cancelled`, `error`
+  or, for uncertain changes only, `unknown`.
+- `latencyMs` is elapsed time since the attempt began, an integer from 0 to 300000.
+- The success response is `200 {"ok":true}`. A mutation requires an acknowledged `confirmed`
+  event after the visitor approves and before dispatch. Its terminal event reuses the same ID.
+  Terminal delivery is best effort. Closing the page, loss of connectivity or a changed visitor
+  may leave only the confirmation. This does not establish success or failure.
+
+Events contain no tool names, arguments, results or visitor identifiers. Treat them as client
+reports. The website must still validate the visitor's permissions and the requested operation.
+No server executes a website tool. Native calls and their local credentials stay in the browser.
+Only the projected public result travels through the existing Page Actions chat contract.
+
 ## Signed-in users
 
 Optional. A backend that signs users in through Dewee (the Node/Workers or PHP handler with the `identity`

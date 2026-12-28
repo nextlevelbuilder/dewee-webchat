@@ -1,4 +1,5 @@
 // Browser client for the dewee-webchat backend HTTP contract.
+import { parseWebMcpPolicy, type WebMcpEvent } from "../webmcp-policy";
 import { parseJobAccessLaunch, type JobAccessLaunch } from "../job-access";
 import { parseCredentialHandoff, parseCredentialRequest, type CredentialHandoff, type CredentialRequestView } from "../credential-request";
 import { parseWorkRequestView, type WorkRequestCreateBody, type WorkRequestCreateResponse, type WorkRequestListBody, type WorkRequestView } from "../work-request";
@@ -161,6 +162,22 @@ export class ApiClient {
       throw new ApiError(body?.error?.message || `HTTP ${res.status}`, res.status, body?.error?.code, remediation, retryAfterOf(body?.error?.retryAfterMs, res));
     }
     return body as T;
+  }
+
+  async webMcpPolicy(signal: AbortSignal, current: () => boolean) {
+    const headers = await this.headers();
+    if (signal.aborted || !current()) return null;
+    const res = await this.request(this.url("webmcp-policy"), { headers, signal, cache: "no-store", redirect: "error" });
+    return res.ok ? parseWebMcpPolicy(await res.json()) : null;
+  }
+
+  async webMcpEvent(event: WebMcpEvent, signal: AbortSignal, current: () => boolean) {
+    const headers = await this.headers(true);
+    if (signal.aborted || !current()) return false;
+    const res = await this.request(this.url("webmcp-event"), {
+      method: "POST", headers, body: JSON.stringify(event), redirect: "error", signal,
+    });
+    return res.ok && (await res.json())?.ok === true;
   }
 
   /** Obtain a short-lived, URL-bound image capability without exposing the visitor bearer in src. */

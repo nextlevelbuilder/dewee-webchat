@@ -2,7 +2,7 @@
 // a `mutate`/`destructive` handler runs only after the confirm hook resolves to exactly `true`.
 import type { ActionManifestEntry, ActionSensitivity } from "../protocol";
 import type { ActionResult, ParsedCall } from "./directives";
-import { toJsonValue } from "./directives";
+import { toJsonValue, USER_CANCELLED } from "./directives";
 import { validateJsonSchema, type JsonSchema } from "./json-schema-subset";
 import { ACTION_LIMITS, ACTION_NAME_RE, SENSITIVITIES } from "./page-block";
 
@@ -18,6 +18,8 @@ export interface PageActionContext {
 export interface PageAction<Args = any> {
   /** `^[a-z][a-z0-9_.-]{0,63}$` */
   name: string;
+  /** Visitor-facing label for the widget and confirm hook. Never sent in the agent manifest. */
+  label?: string;
   /** What the action does, written for the agent. */
   description: string;
   /** JSON Schema subset for `args` (an object schema). */
@@ -36,6 +38,9 @@ export type ActionConfirmHook = (action: PageActionInfo & { callId: string }, ar
 export type ActionCallStatus = "pending" | "awaiting-confirmation" | "running" | "done" | "denied" | "error" | "unknown";
 
 const ACTION_ERROR_CODE_RE = /^[a-z][a-z0-9_.-]{0,63}$/;
+type ActionErrorOutcome = "failed" | "unknown" | "cancelled";
+const errorOutcome = (value: unknown): ActionErrorOutcome =>
+  value === "unknown" || value === "cancelled" ? value : "failed";
 
 /**
  * How a handler reports a business failure. A handler that resolves has succeeded, whatever it
@@ -44,29 +49,31 @@ const ACTION_ERROR_CODE_RE = /^[a-z][a-z0-9_.-]{0,63}$/;
  *
  *   if (!res.ok) throw new ActionError("not_found", "Order not found");
  *
+ * A confirm hook or handler may use `outcome: "cancelled"` only if the visitor cancelled before
+ * any write was attempted. The agent receives a denial with code `user_cancelled`.
  * `outcome: "unknown"` is for a write whose answer was lost and could not be reconciled with the
  * server: the agent is told the result is unconfirmed instead of failed, so it does not repeat it.
  */
 export class ActionError extends Error {
   readonly code: string;
-  readonly outcome: "failed" | "unknown";
-  constructor(code: string, message?: string, options: { outcome?: "failed" | "unknown" } = {}) {
+  readonly outcome: ActionErrorOutcome;
+  constructor(code: string, message?: string, options: { outcome?: ActionErrorOutcome } = {}) {
     super(message || code);
     this.name = "ActionError";
     this.code = ACTION_ERROR_CODE_RE.test(code) ? code : "action_failed";
-    this.outcome = options.outcome === "unknown" ? "unknown" : "failed";
+    this.outcome = errorOutcome(options.outcome);
   }
 }
 
 /** Duck-typed so an `ActionError` from another copy of the package (CDN + bundle) is still recognised. */
-function asActionError(e: unknown): { code: string; outcome: "failed" | "unknown"; message: string } | null {
+function asActionError(e: unknown): Pick<ActionError, "code" | "outcome" | "message"> | null {
   try {
     const x = e as { name?: unknown; code?: unknown; outcome?: unknown; message?: unknown } | null;
     if (!x || typeof x !== "object") return null;
     // A subclass may rename itself; one from another copy of the package is known only by its name.
     if (!(e instanceof ActionError) && x.name !== "ActionError") return null;
     if (typeof x.code !== "string" || !ACTION_ERROR_CODE_RE.test(x.code)) return null;
-    return { code: x.code, outcome: x.outcome === "unknown" ? "unknown" : "failed", message: typeof x.message === "string" && x.message ? x.message : x.code };
+    return { code: x.code, outcome: errorOutcome(x.outcome), message: typeof x.message === "string" && x.message ? x.message : x.code };
   } catch {
     return null; // a getter that throws: treated as a plain failure, the runner never throws
   }
@@ -95,7 +102,7 @@ export class ActionRegistry {
     return this.map.delete(name);
   }
 
-  /** What is sent to the backend: everything but the handler. */
+  /** Only agent-facing fields go to the backend. */
   manifest(): ActionManifestEntry[] {
     return [...this.map.values()].map((a) => ({
       name: a.name,
@@ -130,6 +137,10 @@ export interface RunCallOptions {
 /** Validates, gates and executes one parsed call. Never throws; always returns a result for the agent. */
 export async function runActionCall(call: ParsedCall, o: RunCallOptions): Promise<ActionResult> {
   const fail = (error: string): ActionResult => { o.onStatus?.("error"); return { id: call.id, name: call.name, status: "error", error }; };
+  const cancelled = (): ActionResult => {
+    o.onStatus?.("denied");
+    return { id: call.id, name: call.name, status: "denied", code: USER_CANCELLED, error: "The user cancelled before any changes were made. Do not retry." };
+  };
   if (!call.ok) return fail(call.error);
   if (o.signal.aborted) return fail("Cancelled");
   const action = o.registry.get(call.name);
@@ -143,8 +154,8 @@ export async function runActionCall(call: ParsedCall, o: RunCallOptions): Promis
     let approved = false;
     try {
       approved = (await raceAbort(Promise.resolve(o.confirm({ ...info, callId: call.id }, call.args)), o.signal)) === true;
-    } catch {
-      approved = false;
+    } catch (e) {
+      if (asActionError(e)?.outcome === "cancelled") return cancelled();
     }
     if (!approved || o.signal.aborted) {
       o.onStatus?.("denied");
@@ -177,6 +188,7 @@ export async function runActionCall(call: ParsedCall, o: RunCallOptions): Promis
       try { text = String((e as Error)?.message ?? e); } catch { /* unreadable error: generic text */ }
       return fail(text.slice(0, 500) || "Action failed");
     }
+    if (known.outcome === "cancelled") return cancelled();
     const message = known.message.slice(0, 500);
     if (known.outcome === "unknown") return unknown(message, known.code);
     return { ...fail(message), code: known.code };

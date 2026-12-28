@@ -389,6 +389,7 @@ Vanilla: `chat.registerActions(actions)`, `chat.unregisterAction("navigate")`, o
 ```ts
 interface PageAction<Args = any> {
   name: string;                    // ^[a-z][a-z0-9_.-]{0,63}$
+  label?: string;                  // visitor-facing copy; local only, never sent to the agent
   description: string;             // written for the agent, ≤ 1000 chars
   parameters?: JsonSchema;         // object schema; subset: type, properties, required, additionalProperties,
                                    // enum, const, min/maxLength, pattern, minimum/maximum, items, min/maxItems
@@ -398,11 +399,21 @@ interface PageAction<Args = any> {
 type ActionConfirmHook = (action: PageActionInfo & { callId: string }, args: Record<string, unknown>) => boolean | Promise<boolean>;
 ```
 
+`label` is optional host-provided copy for the widget, built-in approval dialog and confirmation
+hook. It is never part of the agent manifest or its hash; keep `name` and `description` suitable for
+the agent.
+
 - `mutate` and `destructive` actions run only after approval: the built-in accessible dialog, or your
   `confirm(action, args)` hook — only a resolved `true` approves. A denial is reported to the agent as
   `status: "denied"`.
-- Each call shows a status chip (pending, awaiting confirmation, running, done, denied, error, not
-  confirmed). Stop cancels running handlers (`ctx.signal`).
+- A cancellation before any write is attempted is typed, not inferred from wording: throw
+  `new ActionError("editor_closed", "…", { outcome: "cancelled" })` from the confirmation path. The
+  widget reports `status: "denied", code: "user_cancelled"` with a fixed no-retry message, stops
+  remaining calls and does not expose host-specific error text. A normal decline remains an ordinary
+  `denied` result; the wire status is never a separate `cancelled` value.
+- Each call shows a status chip (pending, awaiting confirmation, running, done, denied, cancelled,
+  error, not confirmed). Stop cancels running handlers (`ctx.signal`); an explicit pre-write
+  cancellation is displayed as `cancelled` while remaining `denied` on the wire.
 - **A handler that resolves has succeeded**, whatever it returns. To report a business failure, throw
   an `ActionError` with a machine-readable code; the agent gets `status: "error"` and the code:
 

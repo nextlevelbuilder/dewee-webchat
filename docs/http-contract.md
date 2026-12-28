@@ -145,6 +145,10 @@ The gateway has no client-side tools, so page actions travel inside the message 
 `{ "name": "^[a-z][a-z0-9_.-]{0,63}$", "description": string ≤ 1000, "sensitivity": "read"|"navigate"|"mutate"|"destructive", "parameters"?: JSON Schema object ≤ 4 KB }`,
 at most 32 entries and 16 KB in total. `pageContext` is any JSON value up to 4 KB.
 
+The optional `label` on a page action is local-only visitor copy. It may be shown in the widget,
+approval dialog or host confirmation hook, but is never included in the agent manifest, hash or
+gateway message. The action `name` and `description` remain the agent-facing contract.
+
 **Hashing.** The backend normalizes the manifest (key order `name, description, sensitivity,
 parameters`; missing `parameters` → `{"type":"object","properties":{}}`) and hashes it (first 16 hex
 chars of SHA-256 over the JSON). The hash comes back in the `start` event as `actionsHash`. After a
@@ -197,7 +201,7 @@ sends the results back as a new (hidden) message:
 | `status` | Meaning |
 |---|---|
 | `ok` | The handler resolved. Whatever it returned is in `result`, including a returned `{ "error": … }` object, which is data. |
-| `denied` | The visitor declined. Nothing ran. |
+| `denied` | The visitor declined. Nothing ran. A typed pre-write cancellation is also `denied`, with `code: "user_cancelled"`; the widget supplies a fixed no-retry message and does not infer cancellation from text or an untyped error. |
 | `error` | The call did not succeed: unknown action, invalid args or malformed block (the handler never ran), a handler that reported failure by throwing, or a `read`/`navigate` handler that timed out or was stopped. A write handler that cannot tell whether its write happened must throw `ActionError` with `outcome: "unknown"` instead; the widget cannot know that for it. |
 | `unknown` | The action may or may not have taken effect: a handler threw `ActionError(code, message, { outcome: "unknown" })`, or a `mutate`/`destructive` handler timed out or was stopped while running. Not a success and not a failure. |
 
@@ -213,7 +217,25 @@ called again. Backends and agents written against the three older statuses shoul
 status as "not a success". Automatic result turns are bounded per visitor message (default 5). Result
 messages are ordinary chat messages, so rate limits and `maxMessageLength` apply.
 
+When a visitor cancels before a write is attempted, a confirm hook or handler may throw
+`ActionError(code, message, { outcome: "cancelled" })`. The widget normalizes this to
+`status: "denied", code: "user_cancelled"`, hides host-specific error text and stops the remaining
+calls. A normal `false`/decline remains an ordinary `denied` result. The widget may display a
+localized cancellation chip, but `cancelled` is not a separate wire status.
+
+An unconfirmed write also stops automatic actions. If a message limit forces the widget to
+shorten a result, it keeps complete blocks and prioritizes cancellation and unknown outcomes.
+When history contains a call without a receipt, its outcome is unconfirmed. Check the record
+before attempting the change again.
+
 **Errors** (JSON, before streaming): `400 invalid_actions`, `413 actions_too_large`, `413 context_too_large`.
+
+**Busy retry.** A CCP backend may refuse a chat request before opening its stream with JSON
+`409 { "error": { "code": "run_in_progress", … } }` while the previous run is releasing its
+session. The widget retries the exact same request body at most three times, after bounded waits of
+250 ms, 750 ms and 1500 ms, and only for that structured status/code pair. It does not retry
+credential or install-check turns, status/code mismatches, or any request after a stream has opened:
+stream errors and connection failures are never replayed, and page-action handlers are not run again.
 
 **Built-in DOM actions.** With `domActions` on, the widget adds four ordinary manifest entries after the
 host's own (a host action with the same name replaces the built-in one; the total stays within 32). The

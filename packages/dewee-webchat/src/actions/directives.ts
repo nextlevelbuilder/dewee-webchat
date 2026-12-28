@@ -4,6 +4,7 @@
 
 export const DIRECTIVE_LANG = "dewee-action";
 export const RESULT_LANG = "dewee-action-result";
+export const USER_CANCELLED = "user_cancelled";
 export const DIRECTIVE_LIMITS = { maxCalls: 8, maxBlockBytes: 8192 } as const;
 
 const CALL_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/;
@@ -37,6 +38,9 @@ export interface ActionResult {
   /** Machine-readable reason a handler gave by throwing an `ActionError` (e.g. `not_found`). */
   code?: string;
 }
+
+export const isUserCancellation = (r: ActionResult) => r.status === "denied" && r.code === USER_CANCELLED;
+export const stopsAutomaticActions = (r: ActionResult) => r.status === "unknown" || isUserCancellation(r);
 
 interface Block { start: number; end: number; body: string[]; closed: boolean }
 
@@ -154,22 +158,44 @@ export function parseActionResults(content: string): ActionResult[] {
 
 const block = (r: ActionResult) => "```" + RESULT_LANG + "\n" + JSON.stringify(r) + "\n```";
 
-/**
- * Formats results as the follow-up message, shrinking oversized results so the whole message
- * stays within the backend's `maxMessageLength`.
- */
+/** Reserve complete receipts before using any space for payloads. Never slice a JSON fence. */
 export function formatActionResults(results: ActionResult[], maxLength = 4000): string {
-  const budget = Math.max(64, Math.floor((maxLength - 16) / Math.max(1, results.length)));
-  const fitted = results.map((r) => {
-    const safe: ActionResult = { ...r, result: toJsonValue(r.result) };
-    if (safe.result === undefined) delete safe.result;
-    if (block(safe).length <= budget) return block(safe);
-    const preview = JSON.stringify(safe.result ?? null);
-    const room = budget - block({ ...safe, result: { truncated: true, preview: "" } }).length - 8;
-    const shrunk = block({ ...safe, result: { truncated: true, preview: preview.slice(0, Math.max(0, room)) } });
-    return shrunk.length <= budget ? shrunk : block({ id: r.id, name: r.name.slice(0, 64), status: r.status, ...(r.code ? { code: r.code } : {}), result: { truncated: true } });
+  const slots = results.map((r, index) => {
+    const min = block({ id: r.id, name: r.name, status: r.status, code: r.code });
+    return { r, index, min, terminal: stopsAutomaticActions(r) };
   });
-  return fitted.join("\n\n").slice(0, maxLength);
+  // A missing cancellation or unconfirmed write can cause an unsafe retry. Prefer it even
+  // when long call ids and names mean the bare receipts cannot all fit.
+  slots.sort((a, b) => Number(b.terminal) - Number(a.terminal));
+  const kept: typeof slots = [];
+  let remaining = maxLength;
+  for (const slot of slots) {
+    const cost = slot.min.length + (kept.length ? 2 : 0);
+    if (cost > remaining) {
+      if (slot.terminal && !kept.length) return "";
+      continue;
+    }
+    kept.push(slot);
+    remaining -= cost;
+  }
+  const fitted: string[] = [];
+  for (const [i, { r, index, min, terminal }] of kept.entries()) {
+    const budget = min.length + (terminal ? remaining : Math.floor(remaining / (kept.length - i)));
+    const safe = { ...r, result: toJsonValue(r.result) };
+    const full = block(safe);
+    let text = full.length <= budget ? full : min;
+    if (full.length > budget && safe.result !== undefined) {
+      const truncated = (preview?: string) => block({ ...safe, result: { truncated: true, preview } });
+      const room = budget - truncated("").length - 8; // leave room for common JSON escapes
+      const shrunk = room > 0 ? truncated(JSON.stringify(safe.result).slice(0, room)) : truncated();
+      // Escaping quotes in the preview may make the serialized block grow past its share.
+      const compact = shrunk.length <= budget ? shrunk : truncated();
+      if (compact.length <= budget) text = compact;
+    }
+    fitted[index] = text;
+    remaining -= text.length - min.length;
+  }
+  return fitted.filter(Boolean).join("\n\n");
 }
 
 /** Converts a handler return value into plain JSON (drops functions, cycles become an error string). */

@@ -98,6 +98,30 @@ describe("action results", () => {
     const [r] = parseActionResults(msg);
     expect(r.result).toMatchObject({ truncated: true });
   });
+
+  it.each([
+    { status: "denied", code: "user_cancelled" },
+    { status: "unknown", code: "payment_outcome_unknown" },
+  ] as const)("keeps a final $status receipt intact under a 1000-character limit", (outcome) => {
+    const previous = Array.from({ length: 7 }, (_, i) => ({
+      id: "c" + i, name: "payments.lookup_previous_transactions", status: "ok" as const, result: { rows: "x".repeat(5000) },
+    }));
+    const last = { id: "c7", name: "payments.create", ...outcome, error: "Do not retry." };
+    const msg = formatActionResults([...previous, last], 1000);
+    expect(msg.length).toBeLessThanOrEqual(1000);
+    expect(msg.endsWith("\n```")).toBe(true);
+    const restored = parseActionResults(msg);
+    expect(restored.map((r) => r.id)).toEqual([...previous, last].map((r) => r.id));
+    expect(restored.at(-1)).toEqual(last);
+
+    // Even the bare id/name/status fields no longer fit for every call.
+    const wide = previous.map((r) => ({ ...r, id: r.id.padEnd(64, "i"), name: "n".repeat(64) }));
+    const compact = formatActionResults([...wide, last], 1000);
+    expect(compact.length).toBeLessThanOrEqual(1000);
+    expect(parseActionResults(compact).at(-1)).toMatchObject(last);
+    expect(compact.endsWith("\n```")).toBe(true);
+    expect(formatActionResults([last], 16)).toBe("");
+  });
 });
 
 describe("validateJsonSchema", () => {
@@ -121,7 +145,7 @@ describe("validateJsonSchema", () => {
 describe("runActionCall", () => {
   const make = (sensitivity: PageAction["sensitivity"], handler = vi.fn(async () => ({ ok: 1 }))) => {
     const registry = new ActionRegistry();
-    registry.register({ name: "do.it", description: "Does it", sensitivity, parameters: { type: "object", properties: { n: { type: "number" } } }, handler });
+    registry.register({ name: "do.it", label: "Lưu thay đổi", description: "Does it", sensitivity, parameters: { type: "object", properties: { n: { type: "number" } } }, handler });
     return { registry, handler };
   };
   const base = { conversationId: "c1", agent: "support", signal: new AbortController().signal };
@@ -140,9 +164,10 @@ describe("runActionCall", () => {
 
   it("runs an approved mutate call and passes the action info to confirm", async () => {
     const { registry, handler } = make("mutate");
+    expect(registry.manifest()[0]).not.toHaveProperty("label");
     const confirm = vi.fn(async (_action: unknown, _args: unknown) => true);
     const r = await runActionCall(call, { ...base, registry, confirm });
-    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ name: "do.it", sensitivity: "mutate", callId: "x1" }), { n: 1 });
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ name: "do.it", label: "Lưu thay đổi", sensitivity: "mutate", callId: "x1" }), { n: 1 });
     expect(confirm.mock.calls[0][0]).not.toHaveProperty("handler");
     expect(handler).toHaveBeenCalledOnce();
     expect(r).toEqual({ id: "x1", name: "do.it", status: "ok", result: { ok: 1 } });

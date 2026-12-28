@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 // The error contract of page actions, exercised through the real runner: a resolved handler is a
-// success, a thrown ActionError is a coded failure, and a write whose result is not known is
-// "unknown" rather than either. The astro-node example handlers are run against mocked HTTP answers.
+// success, explicit pre-write cancellation is denied, and an uncertain write stays unknown.
+// The astro-node example handlers are run against mocked HTTP answers.
 import { describe, expect, it, vi } from "vitest";
 import { ActionError, ActionRegistry, runActionCall, type ActionCallStatus, type PageAction } from "../src/actions/action-runner";
 import { formatActionResults, parseActionResults, type ActionResult } from "../src/actions/directives";
@@ -66,6 +66,50 @@ describe("runner error contract", () => {
     const { result, statuses } = await run(action(() => { throw new ActionError("not_found", "Order not found"); }), "a", {});
     expect(result).toEqual({ id: "c1", name: "a", status: "error", error: "Order not found", code: "not_found" });
     expect(statuses.at(-1)).toBe("error");
+  });
+
+  it("reports explicit pre-write cancellation without echoing host text or encouraging a retry", async () => {
+    const { result, statuses } = await run(action(() => {
+      throw new ActionError("editor_closed", "Private form details", { outcome: "cancelled" });
+    }, "mutate"), "a", {});
+    expect(statuses).toEqual(["awaiting-confirmation", "running", "denied"]);
+    expect(result).toEqual({ id: "c1", name: "a", status: "denied", code: "user_cancelled", error: expect.stringMatching(/do not retry/i) });
+    expect(result.error).not.toContain("Private form details");
+    expect(parseActionResults(formatActionResults([result]))).toEqual([result]);
+  });
+
+  it("recognises explicit cancellation from a separate bundle's confirmation hook without running the handler", async () => {
+    const handler = vi.fn();
+    const foreign = Object.assign(new Error(), { name: "ActionError", code: "user_cancelled", outcome: "cancelled" });
+    const { result, statuses } = await run(action(handler, "destructive"), "a", {}, {
+      confirm: async () => { throw foreign; },
+    });
+    expect(handler).not.toHaveBeenCalled();
+    expect(statuses).toEqual(["awaiting-confirmation", "denied"]);
+    expect(result).toMatchObject({ status: "denied", code: "user_cancelled", error: expect.stringMatching(/do not retry/i) });
+  });
+
+  it("never infers a cancellation from a message, a code, or an untyped error", async () => {
+    for (const error of [
+      new Error("Đã hủy"),
+      new ActionError("user_cancelled", "Cancelled"),
+      Object.assign(new Error("Cancelled"), { code: "user_cancelled", outcome: "cancelled" }),
+    ]) {
+      const { result, statuses } = await run(action(() => { throw error; }, "mutate"), "a", {});
+      expect(result.status).toBe("error");
+      expect(statuses.at(-1)).toBe("error");
+    }
+  });
+
+  it("keeps a stopped write unknown even if the handler then reports cancellation", async () => {
+    const ctrl = new AbortController();
+    const { result, statuses } = await run(action(() => {
+      ctrl.abort();
+      throw new ActionError("user_cancelled", undefined, { outcome: "cancelled" });
+    }, "mutate"), "a", {}, { signal: ctrl.signal });
+    expect(statuses).toEqual(["awaiting-confirmation", "running", "unknown"]);
+    expect(result.status).toBe("unknown");
+    expect(result.code).toBeUndefined();
   });
 
   it("reports an ActionError with an unknown outcome as unknown, never as ok or error", async () => {

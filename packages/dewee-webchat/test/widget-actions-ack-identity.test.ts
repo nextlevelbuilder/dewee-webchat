@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { defineDeweeChat, type DeweeChatElement } from "../src/index";
 
 /** A backend that signs users in: `/session` answers for whoever `who.visitor` currently is. */
-function mockBackend() {
+function mockBackend(firstReply?: string) {
   const who = { visitor: "anon-1", verified: false, refuseNextChat: false };
   const chats: any[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -23,7 +23,7 @@ function mockBackend() {
       who.refuseNextChat = false;
       return new Response(JSON.stringify({ error: "Session expired" }), { status: 401, headers: { "content-type": "application/json" } });
     }
-    const frames = [{ type: "start", conversationId: body.conversationId, agent: body.agent, actionsHash: "h1" }, { type: "done", content: "Sure." }];
+    const frames = [{ type: "start", conversationId: body.conversationId, agent: body.agent, actionsHash: "h1" }, { type: "done", content: chats.length === 1 && firstReply ? firstReply : "Sure." }];
     return new Response(frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
   }));
   return { who, chats, last: () => chats[chats.length - 1] };
@@ -92,6 +92,27 @@ describe("<dewee-chat> page-action ack across identity changes", () => {
     await el.send("which kit fits a solo developer?");
     expect(b.last().conversationId).toBe(b.chats[0].conversationId);
     expect(b.last().actionsHash).toBeUndefined();
+  });
+
+  it("does not send a completed action result after its parent visitor changes before the first receipt POST", async () => {
+    const b = mockBackend('```dewee-action\n{"id":"call-one","name":"navigate","args":{}}\n```');
+    Object.assign(b.who, { visitor: "user-1", verified: true });
+    const el = await mount(true);
+    const realNow = Date.now.bind(Date);
+    const handler = vi.fn(async () => {
+      Object.assign(b.who, { visitor: "user-2", verified: true });
+      vi.spyOn(Date, "now").mockImplementation(() => realNow() + 3_700_000);
+      return { privateValue: "receipt for original user" };
+    });
+    el.registerActions({ name: "navigate", description: "Go", sensitivity: "navigate", handler });
+    try {
+      await el.send("go there");
+      expect(handler).toHaveBeenCalledOnce();
+      expect(b.chats).toHaveLength(1);
+      expect(b.chats[0].message).toBe("go there");
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it("drops the ack when the backend refuses the session and the retry runs for another visitor", async () => {

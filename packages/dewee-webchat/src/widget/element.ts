@@ -1,11 +1,14 @@
 // <dewee-chat> — framework-agnostic chat widget (Shadow DOM, zero dependencies).
 import { isAdmissionErrorCode, isIdentityErrorCode, isLinkErrorCode, type ActionSensitivity, type AgentInfo, type ChatRequestBody, type ChatStreamEvent, type HandoffControl, type HeldChatResponse, type HistoryMessage, type LinkResponse, type PublicConfig, type ToolCallView } from "../protocol";
-import { ActionRegistry, runActionCall, type ActionCallStatus, type ActionConfirmHook, type PageAction, type PageActionInfo } from "../actions/action-runner";
+import { ActionError, ActionRegistry, runActionCall, type ActionCallStatus, type ActionConfirmHook, type PageAction, type PageActionInfo } from "../actions/action-runner";
 import {
+  USER_CANCELLED,
   formatActionResults,
   isActionResultMessage,
+  isUserCancellation,
   parseActionResults,
   parseDirectives,
+  stopsAutomaticActions,
   stripDirectives,
   type ActionResult,
   type ActionResultStatus,
@@ -13,11 +16,12 @@ import {
 } from "../actions/directives";
 import { createDomActions, type DomActions, type DomActionsRoot } from "../actions/dom-actions";
 import { ACTION_LIMITS, stripPageBlock } from "../actions/page-block";
-import { ApiClient, ApiError, INSTALL_CHECK_CHALLENGE, type RequestHeadersOption } from "./api-client";
+import { ApiClient, ApiError, INSTALL_CHECK_CHALLENGE, type RequestHeadersOption, type ChatVisitor } from "./api-client";
 import { beginInstallCheckRun, endInstallCheckRun, installCheckUsed, markInstallCheckUsed, pageInstallCheck } from "./install-check";
 import { Diagnostics, errorCode, type CheckResult, type CheckState, type CheckStep, type InstallCheckOutcome, type WidgetDiagnostics } from "./diagnostics";
 import { JobAccessPopupError, openJobAccessTicket } from "./job-access";
 import { showConfirmDialog } from "./confirm-dialog";
+import { actionLabel } from "./action-label";
 import { icons, pickStrings, type Strings } from "./i18n";
 import { disposeMarkdownImages, renderMarkdown } from "./markdown";
 import { SendCooldown } from "./send-cooldown";
@@ -152,6 +156,9 @@ export interface ActionCallView {
   error?: string;
 }
 
+type ActionChip = ActionCallView & { cancelled?: boolean };
+const isBusyRefusal = (e: unknown) => e instanceof ApiError && e.status === 409 && e.code === "run_in_progress";
+
 /** `detail` of the `dewee:action` event (host telemetry). */
 export interface ActionEventDetail {
   phase: "start" | "result";
@@ -206,7 +213,9 @@ interface ViewMessage extends HistoryMessage {
   actionsHash?: string;
   /** Visitor of the session that answered with `actionsHash`: the ack is stored for that conversation. */
   ackVisitor?: string;
-  actions?: ActionCallView[];
+  /** Visitor authenticated by the server for this admitted turn. */
+  admittedVisitor?: ChatVisitor;
+  actions?: ActionChip[];
   /** The install check's test turn: it runs in its own conversation and never moves the visitor's. */
   installCheck?: boolean;
 }
@@ -373,12 +382,15 @@ export class DeweeChatElement extends ElementBase {
   /** Adds or replaces page actions the agent may invoke. Throws TypeError on an invalid definition. */
   registerActions(actions: PageAction | PageAction[]): void {
     this.registry.register(actions);
+    this.refreshActionLabels();
   }
 
   /** Removes a page action. Returns false when it was not registered. */
   unregisterAction(name: string): boolean {
     this.propActionNames.delete(name);
-    return this.registry.unregister(name);
+    const removed = this.registry.unregister(name);
+    if (removed) this.refreshActionLabels();
+    return removed;
   }
 
   /** Extra request headers (property only; same as `configure({ headers })`). */
@@ -404,6 +416,7 @@ export class DeweeChatElement extends ElementBase {
     const host = this.registry.names().map((n) => this.registry.get(n)!);
     const room = ACTION_LIMITS.maxActions - host.length;
     const builtins = this.dom.actions.filter((a) => !this.registry.get(a.name)).slice(0, Math.max(0, room));
+    for (const action of builtins) action.label = this.strings.domActionLabels[action.name];
     const all = new ActionRegistry();
     all.register([...host, ...builtins]);
     return all;
@@ -414,6 +427,16 @@ export class DeweeChatElement extends ElementBase {
     for (const name of this.propActionNames) if (!next.has(name)) this.registry.unregister(name);
     if (actions.length) this.registry.register(actions);
     this.propActionNames = next;
+    this.refreshActionLabels();
+  }
+
+  /** The host can register its labels after the widget has already loaded history. */
+  private refreshActionLabels() {
+    if (!this.messages.length) return;
+    const registry = this.actionRegistry();
+    for (const m of this.messages) {
+      if (m.view && m.actions?.length) this.renderActions(m.view, m.actions, registry);
+    }
   }
 
   open(): void {
@@ -490,17 +513,17 @@ export class DeweeChatElement extends ElementBase {
     this.autosize();
     // Agent turn, then (when the answer calls page actions) run them and send the results back,
     // at most `maxActionRounds` times per visitor message.
-    let next: { message: string; hidden: boolean } | null = { message, hidden: false };
+    let next: { message: string; hidden: boolean; expectedVisitor?: ChatVisitor } | null = { message, hidden: false };
     let last = false;
     for (let round = 0; next; round++) {
       if (/MEM-[A-Z2-7]{16}/i.test(next.message) || (attachment && /MEM-[A-Z2-7]{16}/i.test(JSON.stringify(attachment)))) {
         this.showNotice(this.strings.memberLinkPrivate); break;
       }
-      const reply = await this.runTurn(next.message, next.hidden, round === 0 ? attachment : undefined);
+      const reply = await this.runTurn(next.message, next.hidden, round === 0 ? attachment : undefined, undefined, next.expectedVisitor);
       next = null;
       if (last || reply.status !== "done" || reply.stopped || reply.dropped || !this.actionRegistry().size) break;
       const { calls } = parseDirectives(reply.content);
-      if (!calls.length) break;
+      if (!calls.length || !reply.admittedVisitor) break;
       reply.actions = calls.map((c) => ({ id: c.id, name: c.name, args: c.ok ? c.args : undefined, status: "pending" as const }));
       const limit = this.config.maxActionRounds ?? 5;
       if (round >= limit) {
@@ -515,8 +538,11 @@ export class DeweeChatElement extends ElementBase {
       // effect. The agent and the stored history must learn it is unconfirmed, or the next turn
       // offers to do it again and a reload shows it as never run. That report is the last turn.
       if (stopped && !results.some((r) => r.status === "unknown")) break;
-      last = stopped;
-      next = { message: formatActionResults(results, this.server?.maxMessageLength ?? 4000), hidden: true };
+      // A cancellation or an uncertain write gets a final answer, never another automatic attempt.
+      last = results.some(stopsAutomaticActions);
+      const report = formatActionResults(results, this.server?.maxMessageLength ?? 4000);
+      if (!report) break;
+      next = { message: report, hidden: true, expectedVisitor: reply.admittedVisitor };
     }
   }
 
@@ -524,7 +550,7 @@ export class DeweeChatElement extends ElementBase {
    * One request/response with the agent. `check`: the install check's test turn, in its own conversation
    * (never persisted, never the visitor's), with no page context or action manifest.
    */
-  private async runTurn(message: string, hidden: boolean, attachment?: PageContextAttachment, check?: { nonce: string; conversationId: string }): Promise<ViewMessage> {
+  private async runTurn(message: string, hidden: boolean, attachment?: PageContextAttachment, check?: { nonce: string; conversationId: string }, expectedVisitor?: ChatVisitor): Promise<ViewMessage> {
     const generation = this.credentialGeneration;
     const conversationId = check ? check.conversationId : this.conversationId;
     this.pushMessage({ role: "user", content: message, hidden });
@@ -547,7 +573,7 @@ export class DeweeChatElement extends ElementBase {
       const body = check
         ? { message, agent: this.agentId, conversationId, check: check.nonce }
         : { ...this.chatBody(message), ...(attachment ? { page_context: attachment } : {}) };
-      await this.client().chat(body, (e) => { if (generation === this.credentialGeneration) this.onStreamEvent(reply, e); }, this.running!.signal, (h) => { held = h; });
+      await this.client().chat(body, (e) => { if (generation === this.credentialGeneration) this.onStreamEvent(reply, e); }, this.running!.signal, (h) => { held = h; }, { expectedVisitor, onAdmitted: (visitor) => { reply.admittedVisitor = visitor; } });
       // On a takeover backend a run with nothing to show can be the agent asking for a person with its
       // tool: the history read after the turn says whether a takeover started.
       if (!check && !held && !reply.yielded && reply.status !== "error" && this.server?.humanHandoff === true && !reply.content.trim() && !reply.toolCalls?.length && this.credentialCards.size === cards) reply.yielded = "empty";
@@ -572,7 +598,7 @@ export class DeweeChatElement extends ElementBase {
       } else {
         reply.status = "error";
         // A rate limit or a policy refusal stopped the message before the agent: the channel works.
-        if (isAdmissionErrorCode((e as ApiError).code)) this.restoreReplyCheck();
+        if (isAdmissionErrorCode((e as ApiError).code) || isBusyRefusal(e)) this.restoreReplyCheck();
         else if (!sessionOpen) this.setCheck("session", "failed", errorCode(e));
         else if (!hidden) this.setCheck("reply", "failed", errorCode(e));
         this.showError(reply, e as Error);
@@ -672,13 +698,18 @@ export class DeweeChatElement extends ElementBase {
           ...base,
           onStatus: (status) => {
             view.status = status;
-            this.updateMessage(reply);
+            // Wait for the result code before painting a denial as a refusal or a cancellation.
+            if (status === "running" || status === "awaiting-confirmation") this.updateMessage(reply);
           },
         });
+        view.cancelled = isUserCancellation(r);
+        const last = stopsAutomaticActions(r);
+        if (last) reply.actions!.length = i + 1;
         if (r.error) view.error = r.error;
         this.updateMessage(reply);
         results.push(r);
         this.emit("dewee:action", { phase: "result", id: r.id, name: r.name, sensitivity, args, status: r.status, result: r.result, error: r.error, ...(r.code ? { code: r.code } : {}), ...base } satisfies ActionEventDetail);
+        if (last) break;
       }
     } finally {
       this.setRunning(null);
@@ -693,7 +724,17 @@ export class DeweeChatElement extends ElementBase {
     const shown = target ? { ...args, target } : args;
     if (this.hooks.confirm) return this.hooks.confirm(action, shown);
     if (this.config.mode !== "inline" && !this.hasAttribute("data-open")) this.open();
-    return showConfirmDialog(this.els.panel, this.strings, action, shown, signal);
+    // Built-in DOM actions use a snapshot reference only the SDK can resolve.
+    // Keep it in the hook, but review the actual target and replacement text in the dialog.
+    if (builtin && !target) return false;
+    const review = builtin ? { ...action, description: "" } : action;
+    const fields = builtin
+      ? { [this.strings.domTarget]: target, ...(action.name === "page.fill" ? { [this.strings.domText]: args.text } : {}) }
+      : shown;
+    return showConfirmDialog(this.els.panel, this.strings, review, fields, signal).then((ok) => {
+      if (!ok && !signal.aborted) throw new ActionError(USER_CANCELLED, undefined, { outcome: "cancelled" });
+      return ok;
+    });
   }
 
   private showNotice(text: string) {
@@ -2121,7 +2162,8 @@ export class DeweeChatElement extends ElementBase {
     v.trace.hidden = !v.trace.childElementCount;
 
     // content (page action directives are hidden; their calls render as chips below)
-    const shown = this.actionRegistry().size || m.actions ? stripDirectives(m.content) : m.content;
+    const registry = this.actionRegistry();
+    const shown = registry.size || m.actions ? stripDirectives(m.content) : m.content;
     const typing = m.status === "streaming" && !shown;
     v.md.hidden = !typing && !shown && !!m.actions?.length;
     const mdKey = JSON.stringify([shown, typing, m.status === "streaming", c.endpoint, c.imageOrigins, this.strings.thinking]);
@@ -2135,22 +2177,21 @@ export class DeweeChatElement extends ElementBase {
       }
       v.md.classList.toggle("cursor", m.status === "streaming");
     }
-    this.renderActions(v, m.actions ?? []);
+    this.renderActions(v, m.actions ?? [], registry);
   }
 
-  private renderActions(v: ViewRefs, list: ActionCallView[]) {
+  private renderActions(v: ViewRefs, list: ActionChip[], registry: ActionRegistry) {
     v.actions.hidden = !list.length;
     v.actions.replaceChildren(
       ...list.map((a) => {
         const chip = document.createElement("div");
         chip.className = "action";
-        chip.dataset.status = a.status;
+        const status = a.cancelled ? "cancelled" : a.status;
+        chip.dataset.status = status;
         const busy = a.status === "running" || a.status === "awaiting-confirmation";
         chip.innerHTML = `${busy ? '<span class="spin"></span>' : icons.action}<span class="action-name"></span><span class="action-state"></span>`;
-        chip.querySelector(".action-name")!.textContent = a.name || "?";
-        chip.querySelector(".action-state")!.textContent = this.strings.actionStatus[a.status];
-        const tip = [a.args && Object.keys(a.args).length ? JSON.stringify(a.args) : "", a.error ?? ""].filter(Boolean).join("\n");
-        if (tip) chip.title = tip;
+        chip.querySelector(".action-name")!.textContent = actionLabel(this.strings, registry.get(a.name));
+        chip.querySelector(".action-state")!.textContent = this.strings.actionStatus[status];
         return chip;
       }),
     );
@@ -2193,7 +2234,7 @@ export class DeweeChatElement extends ElementBase {
         if (e.actionsHash) {
           m.actionsHash = e.actionsHash;
           // The session that served this run; a renewal after the stream must not move the ack.
-          m.ackVisitor = this.client().visitorId() ?? undefined;
+          m.ackVisitor = m.admittedVisitor?.visitorId ?? this.client().visitorId() ?? undefined;
         }
         if (e.conversationId && e.conversationId !== this.conversationId && !m.installCheck) {
           this.conversationId = e.conversationId;
@@ -2287,10 +2328,14 @@ export class DeweeChatElement extends ElementBase {
         : isLinkErrorCode(code)
           ? this.strings.linkErrors[code]
           : "";
-    const text = localized || err.message || this.strings.errorGeneric;
+    const busy = isBusyRefusal(err);
+    const previous = m && this.messages[this.messages.indexOf(m) - 1];
+    const text = busy
+      ? previous?.hidden ? this.strings.resultBusy : this.strings.conversationBusy
+      : localized || err.message || this.strings.errorGeneric;
     this.emit("dewee:error", { message: text, code, ...(remediation && { remediation }), ...(retryAfterMs && { retryAfterMs }) });
     if (code === "RATE_LIMITED") this.startCooldown(retryAfterMs);
-    if (m && isAdmissionErrorCode(code) && this.refuseInline(m, code, text)) return;
+    if (m && code && (busy || isAdmissionErrorCode(code)) && this.refuseInline(m, code, text)) return;
     if (m) {
       m.content = m.content ? `${m.content}\n\n> ⚠️ ${text}` : `⚠️ ${text}`;
       m.status = "error";
@@ -2317,7 +2362,7 @@ export class DeweeChatElement extends ElementBase {
       this.els.input.value = question.content;
       this.autosize();
     }
-    if (code !== "POLICY_DENIED" || reply.content) return false;
+    if ((code !== "POLICY_DENIED" && code !== "run_in_progress") || reply.content) return false;
     reply.status = "error";
     reply.hidden = true;
     if (reply.view) reply.view.root.hidden = true;
@@ -2377,14 +2422,23 @@ function decorateHistory(messages: ViewMessage[]): ViewMessage[] {
     if (m.authorKind || !m.content.includes("```dewee-action")) return;
     const { calls } = parseDirectives(m.content);
     if (!calls.length) return;
+    m.actions = [];
     const next = messages[i + 1];
     const nextContent = next?.role === "user" ? stripPageBlock(next.content) : "";
     const results = isActionResultMessage(nextContent) ? parseActionResults(nextContent) : [];
-    m.actions = calls.map((c) => {
+    // The final answer may contain ignored retries. Older clients may have actually run them.
+    const previous = messages[i - 1];
+    if (!results.length && previous?.hidden && parseActionResults(previous.content).some(stopsAutomaticActions)) return;
+    for (const c of calls) {
       const r = results.find((x) => x.id === c.id);
-      const status: ActionCallStatus = !r ? "error" : r.status === "ok" ? "done" : r.status;
-      return { id: c.id, name: c.name, args: c.ok ? c.args : undefined, status, error: r ? r.error : "Not run" };
-    });
+      // Unexecuted calls and receipts omitted for length are not evidence of a failure.
+      if (!r && results.length) continue;
+      // A page can commit a write just before a disconnect or a rejected receipt.
+      // A missing result in history is no evidence that the write failed.
+      const status: ActionCallStatus = !r ? "unknown" : r.status === "ok" ? "done" : r.status;
+      const cancelled = r && isUserCancellation(r);
+      m.actions.push({ id: c.id, name: c.name, args: c.ok ? c.args : undefined, status, cancelled, error: r?.error });
+    }
   });
   return messages;
 }

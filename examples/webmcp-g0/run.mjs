@@ -13,6 +13,10 @@ if (!CHROME || (!probe && !CHAT_ENDPOINT)) throw new Error("Set CHROME and CHAT_
 
 // --adapter exercises the package itself, without the G0 fixture's local adapter.
 const adapter = process.argv.includes("--adapter");
+const filter = process.argv.find(a => a.startsWith("--filter="))?.slice(9);
+if (filter !== undefined && (!adapter || manual || !["approve", "deny", "unknown"].includes(filter))) {
+  throw new Error("--filter=approve|deny|unknown requires --native --adapter");
+}
 const invalidate = process.argv.includes("--invalidate");
 if (invalidate && (!adapter || manual)) throw new Error("--invalidate needs --adapter --native");
 const esm = process.argv.includes("--esm");
@@ -29,13 +33,13 @@ if (CHAT_ENDPOINT) {
 const exampleRoot = new URL(adapter ? "../webmcp/" : "./", import.meta.url);
 const routes = new Map([
   ["/", ["text/html", await readFile(new URL("index.html", exampleRoot))]],
-  ["/inventory.js", ["text/javascript", await readFile(new URL("inventory.js", exampleRoot))]],
+  ["/inventory.js", ["text/javascript", await readFile(new URL(filter ? "filter.js" : "inventory.js", exampleRoot))]],
   ["/dewee-webchat.js", ["text/javascript", await readFile(new URL("../../packages/dewee-webchat/dist/dewee-webchat.js", import.meta.url))]],
   ["/endpoint", ["text/plain", CHAT_ENDPOINT || "/unused"]],
   ["/next", ["text/html", "<!doctype html><title>New document</title>"]],
 ]);
 if (adapter) {
-  routes.set("/settings", ["application/json", JSON.stringify({ endpoint: CHAT_ENDPOINT, agent, transport, esm })]);
+  routes.set("/settings", ["application/json", JSON.stringify({ endpoint: CHAT_ENDPOINT, agent, transport, esm, filter })]);
   const dist = new URL("../../packages/dewee-webchat/dist/", import.meta.url);
   for (const name of await readdir(dist)) {
     if (/^(index|chunk-[A-Z0-9]+)\.js$/.test(name)) {
@@ -71,24 +75,35 @@ async function run() {
     const index = acknowledgements.length;
     acknowledgements.push(res.text().then(text => {
       latencyMs[index] = Date.now() - started.get(res.request());
+      let start, done = false, error = false;
       for (const line of text.split("\n")) {
         if (!line.startsWith("data:")) continue;
         const event = JSON.parse(line.slice(5));
-        if (event.type === "start") return event.actionsHash;
+        if (event.type === "start") start = event;
+        if (event.type === "done") done = true;
+        if (event.type === "error") error = true;
       }
+      if (filter) return res.ok() && !!start && done && !error;
+      return start?.actionsHash;
     }).catch(() => undefined));
   });
   page.on("request", req => {
     if (req.method() !== "POST" || !new URL(req.url()).pathname.endsWith("/chat")) return;
     const { actions, actionsHash, message } = req.postDataJSON();
     started.set(req, Date.now());
-    turns.push({ names: actions?.map(a => a.name), unexpected: /UNTRUSTED_METADATA|UNAPPROVED_RESULT/.test(req.postData()),
+    let status;
+    if (filter && message.startsWith("```dewee-action-result")) {
+      const result = JSON.parse(message.split("\n")[1]);
+      status = result.name === "set_filter" ? result.status : "wrong-tool";
+    }
+    turns.push({ ...(filter && { status }), names: actions?.map(a => a.name), unexpected: /UNTRUSTED_METADATA|UNAPPROVED_RESULT/.test(req.postData()),
       manifestBytes: Buffer.byteLength(JSON.stringify(actions ?? [])), hash: Boolean(actionsHash),
       result: message.startsWith("```dewee-action-result"), writeListed: actions?.some(a => a.name === "set_stock") });
   });
   const origin = "http://127.0.0.1:4181";
   await page.goto(origin);
   await page.waitForFunction(() => window.fixture);
+  if (filter) return checkFilter(page, turns, acknowledgements);
   // A second embed in the same browser has the same origin and tool names,
   // but a different document, stock count and invocation counters.
   const sibling = adapter ? await context.newPage() : undefined;
@@ -218,4 +233,58 @@ async function run() {
     console.log({ emptyAfterNavigation: true, stale });
     if (!manual) assert.deepEqual(stale, { calls: 1, denied: true });
   }
+}
+
+async function checkFilter(page, turns, acknowledgements) {
+  const events = [];
+  const pending = [];
+  page.on("response", response => {
+    const request = response.request();
+    if (request.method() !== "POST" || !new URL(response.url()).pathname.endsWith("/webmcp-event")) return;
+    const data = request.postDataJSON();
+    events.push({ ...data, status: response.status() });
+    pending.push(response.finished());
+  });
+  const diagnostics = await page.evaluate(() => fixture.chat.webMcpDiagnostics());
+  console.log({ browser: browser.version(), filter, diagnostics });
+  assert.equal(diagnostics.tools.find(t => t.name === "set_filter")?.status, "available");
+  const before = await page.evaluate(() => fixture.snapshot());
+  const started = Date.now();
+  const prompt = 'Please show only open stores. Use the set_filter page action once with filter open. ' +
+    'First reply ONLY with one fenced dewee-action code block. Inside the block, use a JSON object with "id", "name" and "args". ' +
+    'The "args" object must contain "filter". Wait for dewee-action-result before answering. Only report success for status ok.';
+  const sent = page.evaluate(text => fixture.chat.send(text), prompt);
+  // A model that never proposed an action is a failed run.
+  const dialog = page.locator("dewee-chat [role=alertdialog]");
+  await Promise.race([sent, dialog.waitFor({ state: "visible", timeout: 90000 })]);
+  assert.equal(await dialog.isVisible(), true, "Expected the live model to request confirmation");
+  assert.deepEqual(JSON.parse(await dialog.locator(".confirm-args").textContent()), { filter: "open" });
+  assert.ok((await dialog.innerText()).includes(before.effect));
+  assert.deepEqual(await page.evaluate(() => fixture.snapshot()), before);
+  const approve = filter !== "deny";
+  await dialog.locator(approve ? ".btn.allow" : ".btn.deny").click();
+  await sent;
+  assert.deepEqual(await Promise.all(acknowledgements), [true, true], "Both chat streams must complete");
+  await Promise.all(pending);
+  const after = await page.evaluate(() => fixture.snapshot());
+  const outcomes = events.map(e => e.outcome);
+  console.log({ elapsedMs: Date.now() - started, calls: after.calls, outcomes, turns: turns.length });
+  assert.equal(after.calls, Number(approve));
+  assert.equal(after.selection, approve ? "Open stores" : "All stores");
+  assert.equal(turns.length, 2);
+  assert.deepEqual(turns[0].names, ["set_filter"]);
+  assert.equal(turns[1].result, true);
+  const expected = filter === "unknown" ? "unknown" : approve ? "ok" : "denied";
+  assert.equal(turns[1].status, expected);
+  assert.ok(!turns[1].names?.includes("set_filter"));
+  assert.deepEqual(outcomes, approve ? ["confirmed", expected === "ok" ? "success" : "unknown"] : ["denied"]);
+  assert.equal(new Set(events.map(e => e.correlationId)).size, 1);
+  for (const event of events) {
+    assert.equal(event.status, 200);
+    assert.equal(event.kind, "mutation");
+    assert.equal(event.agent, agent);
+    assert.deepEqual(Object.keys(event).sort(), ["agent", "correlationId", "kind", "latencyMs", "outcome", "status"]);
+  }
+  await page.locator("button").filter({ hasText: /^All$/ }).first().click();
+  assert.equal((await page.evaluate(() => fixture.snapshot())).selection, "All stores");
 }

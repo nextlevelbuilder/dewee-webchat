@@ -6,7 +6,7 @@
 <output id="status">Starting…</output>
 <script type="module">
   import { mount } from "./inventory.js";
-  const { endpoint, agent, transport, esm } = await (await fetch("/settings")).json();
+  const { endpoint, agent, transport, esm, filter } = await (await fetch("/settings")).json();
   if (esm) {
     await import("/index.js");
   } else {
@@ -15,6 +15,6 @@
     document.head.append(script);
     await customElements.whenDefined("dewee-chat");
   }
-  await mount(endpoint, agent, transport);
+  await mount(endpoint, agent, transport, filter);
 </script>
 </html>

@@ -2,6 +2,7 @@
 // Accessible alertdialog: focus starts on "Deny", Tab stays inside, Escape denies. Agent-provided
 // args are shown with textContent only.
 import type { PageActionInfo } from "../actions/action-runner";
+import { actionLabel } from "./action-label";
 import type { Strings } from "./i18n";
 
 let seq = 0;
@@ -22,11 +23,12 @@ export function showConfirmDialog(
     <div class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="${id}-t" aria-describedby="${id}-d">
       <h3 id="${id}-t"></h3>
       <div id="${id}-d" class="confirm-desc">
-        <div class="confirm-action"><code></code><span class="sens"></span></div>
+        <div class="confirm-action"><strong></strong><span class="sens"></span></div>
         <p class="confirm-text"></p>
         <p class="confirm-warn" hidden></p>
       </div>
-      <pre class="confirm-args"></pre>
+      <dl class="confirm-args"></dl>
+      <details><summary></summary><code></code></details>
       <div class="confirm-buttons">
         <button type="button" class="btn deny"></button>
         <button type="button" class="btn allow"></button>
@@ -34,9 +36,11 @@ export function showConfirmDialog(
     </div>`;
   const q = <T extends Element>(sel: string) => backdrop.querySelector(sel) as T;
   q<HTMLElement>("h3").textContent = s.confirmTitle;
+  q<HTMLElement>("strong").textContent = actionLabel(s, action, s.confirmActionFallback);
+  q<HTMLElement>("summary").textContent = s.confirmDetails;
   q<HTMLElement>("code").textContent = action.name;
   const sens = q<HTMLElement>(".sens");
-  sens.textContent = action.sensitivity;
+  sens.textContent = action.sensitivity === "destructive" ? s.confirmRisk : s.confirmChange;
   sens.dataset.level = action.sensitivity;
   q<HTMLElement>(".confirm-text").textContent = action.description;
   if (action.sensitivity === "destructive") {
@@ -44,10 +48,17 @@ export function showConfirmDialog(
     warn.hidden = false;
     warn.textContent = s.confirmDestructive;
   }
-  const argsText = JSON.stringify(args, null, 2);
-  const pre = q<HTMLElement>(".confirm-args");
-  if (argsText && argsText !== "{}") pre.textContent = argsText;
-  else pre.remove();
+  // Keep the actual values visible before consent. Never interpret an argument as HTML.
+  const fields = q<HTMLElement>(".confirm-args");
+  for (const [key, value] of Object.entries(args)) {
+    const term = document.createElement("dt");
+    const detail = document.createElement("dd");
+    const field = (action.parameters?.properties as Record<string, { title?: unknown }> | undefined)?.[key];
+    term.textContent = typeof field?.title === "string" && field.title.trim() ? field.title : key.replace(/_/g, " ");
+    detail.textContent = typeof value === "string" && value.trim() ? value : JSON.stringify(value);
+    fields.append(term, detail);
+  }
+  if (!fields.childElementCount) fields.remove();
   const deny = q<HTMLButtonElement>(".deny");
   const allow = q<HTMLButtonElement>(".allow");
   deny.textContent = s.deny;
@@ -76,7 +87,9 @@ export function showConfirmDialog(
         finish(false);
       } else if (ev.key === "Tab") {
         ev.preventDefault();
-        (root.activeElement === deny ? allow : deny).focus();
+        const controls = [q<HTMLElement>("summary"), deny, allow];
+        const index = controls.findIndex((el) => el === root.activeElement);
+        controls[(index + (ev.shiftKey ? -1 : 1) + controls.length) % controls.length].focus();
       }
     });
     container.appendChild(backdrop);

@@ -1,4 +1,5 @@
 import type { AdmissionErrorCode, IdentityErrorCode, LinkErrorCode } from "../protocol";
+import type { ActionCallStatus } from "../actions/action-runner";
 
 export interface Strings {
   title: string;
@@ -28,10 +29,20 @@ export interface Strings {
   poweredBy: string;
   /** Call to action shown after the badge when the embed asks for one (`brandingCta`). */
   brandingCta: { remix: string; try: string };
+  conversationBusy: string;
+  resultBusy: string;
   errorGeneric: string;
   stopped: string;
-  actionStatus: Record<"pending" | "awaiting-confirmation" | "running" | "done" | "denied" | "error" | "unknown", string>;
+  actionStatus: Record<ActionCallStatus | "cancelled", string>;
+  actionFallback: string;
+  domTarget: string;
+  domText: string;
+  domActionLabels: Record<string, string>;
   confirmTitle: string;
+  confirmChange: string;
+  confirmRisk: string;
+  confirmDetails: string;
+  confirmActionFallback: string;
   confirmDestructive: string;
   allow: string;
   deny: string;
@@ -160,13 +171,23 @@ const en: Strings = {
   retry: "Try again",
   poweredBy: "Powered by",
   brandingCta: { remix: "Remix this workflow", try: "Try it yourself" },
+  conversationBusy: "Dewee is finishing the previous reply. Please send this message again in a moment.",
+  resultBusy: "Dewee is still busy. Check the action above before asking to continue.",
   errorGeneric: "Something went wrong. Please try again.",
   stopped: "Stopped.",
-  actionStatus: { pending: "queued", "awaiting-confirmation": "needs approval", running: "running", done: "done", denied: "declined", error: "failed", unknown: "not confirmed" },
+  actionStatus: { pending: "Waiting", "awaiting-confirmation": "Needs approval", running: "In progress", done: "Done", denied: "Declined", cancelled: "Cancelled", error: "Failed", unknown: "Not confirmed" },
+  actionFallback: "Page action",
+  domTarget: "On this page",
+  domText: "New text",
+  domActionLabels: { "page.snapshot": "View page", "page.scroll": "Scroll page", "page.click": "Click on page", "page.fill": "Fill in field" },
   confirmTitle: "Allow this action?",
+  confirmChange: "Change",
+  confirmRisk: "Hard to undo",
+  confirmDetails: "Technical details",
+  confirmActionFallback: "Review this action",
   confirmDestructive: "This can't be undone.",
   allow: "Allow",
-  deny: "Deny",
+  deny: "Cancel",
   actionLimit: (n) => `Stopped after ${n} automatic action rounds. Send a message to continue.`,
   identityErrors: {
     IDENTITY_REQUIRED: "Please sign in to chat.",
@@ -294,13 +315,23 @@ const vi: Strings = {
   retry: "Thử lại",
   poweredBy: "Vận hành bởi",
   brandingCta: { remix: "Tùy biến quy trình này", try: "Tự mình dùng thử" },
+  conversationBusy: "Dewee đang trả lời tin trước. Bạn chờ một chút rồi gửi lại nhé.",
+  resultBusy: "Dewee vẫn đang bận. Bạn xem kết quả ở trên trước khi yêu cầu tiếp tục nhé.",
   errorGeneric: "Có lỗi xảy ra. Bạn thử lại giúp mình nhé.",
   stopped: "Đã dừng.",
-  actionStatus: { pending: "chờ", "awaiting-confirmation": "cần xác nhận", running: "đang chạy", done: "xong", denied: "đã từ chối", error: "lỗi", unknown: "chưa xác nhận" },
+  actionStatus: { pending: "Đang chờ", "awaiting-confirmation": "Chờ xác nhận", running: "Đang thực hiện", done: "Đã xong", denied: "Đã từ chối", cancelled: "Đã hủy", error: "Không thành công", unknown: "Chưa rõ kết quả" },
+  actionFallback: "Thao tác trên trang",
+  domTarget: "Mục trên trang",
+  domText: "Nội dung mới",
+  domActionLabels: { "page.snapshot": "Xem trang", "page.scroll": "Cuộn trang", "page.click": "Bấm trên trang", "page.fill": "Điền thông tin" },
   confirmTitle: "Cho phép thao tác này?",
+  confirmChange: "Thay đổi",
+  confirmRisk: "Khó hoàn tác",
+  confirmDetails: "Chi tiết kỹ thuật",
+  confirmActionFallback: "Xem lại thao tác",
   confirmDestructive: "Thao tác này không thể hoàn tác.",
   allow: "Cho phép",
-  deny: "Từ chối",
+  deny: "Hủy",
   actionLimit: (n) => `Đã dừng sau ${n} lượt thao tác tự động. Gửi tin nhắn để tiếp tục.`,
   identityErrors: {
     IDENTITY_REQUIRED: "Bạn đăng nhập để trò chuyện nhé.",

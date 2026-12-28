@@ -221,12 +221,13 @@ details > summary svg.ic { width: 14px; height: 14px; flex: none; }
   border: 1px solid var(--dw-border); background: var(--dw-surface); font-size: 12px; color: var(--dw-muted);
 }
 .action svg.ic { width: 13px; height: 13px; flex: none; color: var(--dw-accent); }
-.action-name { font-family: var(--dw-mono); font-size: 11.5px; color: var(--dw-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.action-state { font-size: 11px; flex: none; }
-.action[data-status="done"] .action-state { color: #13a06f; }
+.action-name { font-weight: 550; font-size: 12px; color: var(--dw-fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.action-state { font-size: 12px; flex: 0 0 auto; max-width: 64%; }
+.action[data-status="cancelled"] :is(.action-state, svg.ic) { color: var(--dw-muted); }
+.action[data-status="done"] .action-state { color: color-mix(in srgb, #13a06f 55%, var(--dw-fg)); }
 .action[data-status="awaiting-confirmation"] { border-color: color-mix(in srgb, #d98a00 45%, transparent); }
-.action[data-status="awaiting-confirmation"] .action-state, .action[data-status="unknown"] .action-state { color: #b06f00; }
-.action[data-status="denied"] .action-state, .action[data-status="error"] .action-state { color: #c2334f; }
+.action[data-status="awaiting-confirmation"] .action-state, .action[data-status="unknown"] .action-state { color: color-mix(in srgb, #b06f00 55%, var(--dw-fg)); }
+.action[data-status="denied"] .action-state, .action[data-status="error"] .action-state { color: color-mix(in srgb, #c2334f 58%, var(--dw-fg)); }
 .notice { margin: -6px 0 16px; font-size: 12px; color: var(--dw-muted); text-align: center; }
 .msg.user.refused { flex-direction: column; align-items: flex-end; }
 .refusal { margin-top: 6px; max-width: 86%; font-size: 12.5px; line-height: 1.45; color: #c2334f; text-align: right; }
@@ -242,15 +243,21 @@ details > summary svg.ic { width: 14px; height: 14px; flex: none; }
 }
 .confirm h3 { margin: 0 0 10px; font-size: 15px; font-weight: 650; }
 .confirm-action { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.confirm-action code { font-family: var(--dw-mono); font-size: 12.5px; background: var(--dw-surface); padding: 2px 6px; border-radius: 6px; }
+.confirm { overflow-wrap: anywhere; }
+.confirm details { margin-top: 10px; color: var(--dw-muted); font-size: 12px; }
+.confirm summary { cursor: pointer; padding-block: 4px; }
+.confirm code { font-family: var(--dw-mono); }
 .sens { font-size: 11px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--dw-border); color: var(--dw-muted); }
 .sens[data-level="destructive"] { color: #c2334f; border-color: color-mix(in srgb, #c2334f 40%, transparent); }
 .confirm-text { margin: 8px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--dw-muted); }
 .confirm-warn { margin: 8px 0 0; font-size: 13px; font-weight: 600; color: #c2334f; }
 .confirm-args {
-  margin: 10px 0 0; font-family: var(--dw-mono); font-size: 11.5px; line-height: 1.5; background: var(--dw-surface);
-  border: 1px solid var(--dw-border); border-radius: 8px; padding: 8px; max-height: 160px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere;
+  margin: 10px 0 0; font-size: 13px; line-height: 1.5; background: var(--dw-surface);
+  border: 1px solid var(--dw-border); border-radius: 8px; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.confirm-args dt { color: var(--dw-muted); }
+.confirm-args dd { margin: 0; font-weight: 550; }
+.confirm-args dd + dt { margin-top: 6px; }
 .confirm-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
 .btn { font: inherit; font-size: 13.5px; font-weight: 600; padding: 8px 14px; border-radius: 10px; border: 1px solid var(--dw-border); background: var(--dw-bg); color: var(--dw-fg); min-height: 38px; }
 .btn.allow { background: var(--dw-accent); border-color: var(--dw-accent); color: var(--dw-accent-contrast); }

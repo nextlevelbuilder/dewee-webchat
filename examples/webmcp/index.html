@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Public inventory · Dewee</title>
+<h1>Inventory</h1>
+<output id="status">Starting…</output>
+<script type="module">
+  import { mount } from "./inventory.js";
+  const { endpoint, agent, transport, esm, filter } = await (await fetch("/settings")).json();
+  if (esm) {
+    await import("/index.js");
+  } else {
+    const script = document.createElement("script");
+    script.src = "/dewee-webchat.js";
+    document.head.append(script);
+    await customElements.whenDefined("dewee-chat");
+  }
+  await mount(endpoint, agent, transport, filter);
+</script>
+</html>

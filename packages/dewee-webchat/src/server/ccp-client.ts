@@ -7,7 +7,7 @@
 // another origin. Nothing a visitor sends ever becomes part of a URL.
 
 /** Routes of the public ingress this client calls. Fixed names: callers cannot inject path segments. */
-export type CcpRoute = "config" | "session" | "chat" | "history" | "abort" | "identity/exchange" | "identity/revoke" | "identity/member-link-proof" | "link" | "job-access" | "credential-request" | "credential-request-handoff" | "credential-request-cancel" | "request-human" | "work-requests/create" | "work-requests/list";
+export type CcpRoute = "webmcp-policy" | "webmcp-event" | "config" | "session" | "chat" | "history" | "abort" | "identity/exchange" | "identity/revoke" | "identity/member-link-proof" | "link" | "job-access" | "credential-request" | "credential-request-handoff" | "credential-request-cancel" | "request-human" | "work-requests/create" | "work-requests/list";
 
 /** Validated CCP endpoint options (see {@link parseCcpOptions}). */
 export interface CcpOptions {
@@ -184,6 +184,7 @@ export class CcpClient {
         headers,
         body: req.body !== undefined ? JSON.stringify(req.body) : undefined,
         redirect: "manual",
+        ...(route === "webmcp-policy" ? { cache: "no-store" } : {}),
         signal: req.signal,
       });
     } catch (e) {

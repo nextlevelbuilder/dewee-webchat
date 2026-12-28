@@ -33,6 +33,9 @@ export interface Strings {
   actionStatus: Record<"pending" | "awaiting-confirmation" | "running" | "done" | "denied" | "error" | "unknown", string>;
   confirmTitle: string;
   confirmDestructive: string;
+  confirmEffect: string;
+  confirmOnce: string;
+  webMcpUnknown: string;
   allow: string;
   deny: string;
   actionLimit: (n: number) => string;
@@ -165,6 +168,9 @@ const en: Strings = {
   actionStatus: { pending: "queued", "awaiting-confirmation": "needs approval", running: "running", done: "done", denied: "declined", error: "failed", unknown: "not confirmed" },
   confirmTitle: "Allow this action?",
   confirmDestructive: "This can't be undone.",
+  confirmEffect: "What will change",
+  confirmOnce: "Allow once",
+  webMcpUnknown: "This change may have taken effect. Check it on the site before trying again.",
   allow: "Allow",
   deny: "Deny",
   actionLimit: (n) => `Stopped after ${n} automatic action rounds. Send a message to continue.`,
@@ -299,6 +305,9 @@ const vi: Strings = {
   actionStatus: { pending: "chờ", "awaiting-confirmation": "cần xác nhận", running: "đang chạy", done: "xong", denied: "đã từ chối", error: "lỗi", unknown: "chưa xác nhận" },
   confirmTitle: "Cho phép thao tác này?",
   confirmDestructive: "Thao tác này không thể hoàn tác.",
+  confirmEffect: "Thay đổi sẽ áp dụng",
+  confirmOnce: "Cho phép một lần",
+  webMcpUnknown: "Thao tác có thể đã được thực hiện. Hãy kiểm tra trên trang trước khi thử lại.",
   allow: "Cho phép",
   deny: "Từ chối",
   actionLimit: (n) => `Đã dừng sau ${n} lượt thao tác tự động. Gửi tin nhắn để tiếp tục.`,

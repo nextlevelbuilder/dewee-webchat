@@ -71,6 +71,7 @@ deprecated `legacy-gateway` transport; each example's README shows the CCP confi
 | React + Vite | [webchat-react.dewee.sh](https://webchat-react.dewee.sh) | [examples/react-vite](examples/react-vite) |
 | Vue + Vite | [webchat-vue.dewee.sh](https://webchat-vue.dewee.sh) | [examples/vue-vite](examples/vue-vite) |
 | Astro (Node SSR, CCP only: login, page actions, payments) | local | [examples/astro-node](examples/astro-node) |
+| WebMCP public reads and confirmed changes (opt-in, hosted or customer CCP) | local | [Setup and real-browser tests](docs/webmcp.md) |
 | Node + Express | local | [examples/node-express](examples/node-express) |
 | PHP (no Composer) | local | [examples/php](examples/php) · [php/](php) |
 

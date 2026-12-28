@@ -9,6 +9,7 @@ export { ActionError } from "./actions/action-runner";
 export type { ActionCallStatus, ActionConfirmHook, PageAction, PageActionContext, PageActionInfo } from "./actions/action-runner";
 export type { ActionResult, ActionResultStatus } from "./actions/directives";
 export { DOM_ACTION_NAMES, type DomActionsRoot } from "./actions/dom-actions";
+export type { WebMcpRead, WebMcpMutation, WebMcpOptions, WebMcpDiagnostics } from "./actions/webmcp";
 export type { JsonSchema } from "./actions/json-schema-subset";
 export type { ActionEventDetail, ActionCallView } from "./widget/element";
 export type { CheckResult, CheckState, CheckStep, WidgetDiagnostics } from "./widget/diagnostics";

@@ -12,6 +12,7 @@ export function showConfirmDialog(
   action: PageActionInfo & { callId: string },
   args: Record<string, unknown>,
   signal?: AbortSignal,
+  native?: { effect: string; origin: string },
 ): Promise<boolean> {
   const id = `dw-confirm-${++seq}`;
   const root = container.getRootNode() as ShadowRoot | Document;
@@ -44,14 +45,22 @@ export function showConfirmDialog(
     warn.hidden = false;
     warn.textContent = s.confirmDestructive;
   }
+  if (native) {
+    const effect = q<HTMLElement>(".confirm-warn");
+    effect.hidden = false;
+    effect.textContent = [native.origin, s.confirmEffect, native.effect].join("\n");
+    effect.classList.add("confirm-effect");
+    q<HTMLElement>(".confirm").setAttribute("aria-describedby", id + "-d " + id + "-args");
+    q<HTMLElement>(".confirm-args").id = id + "-args";
+  }
   const argsText = JSON.stringify(args, null, 2);
   const pre = q<HTMLElement>(".confirm-args");
-  if (argsText && argsText !== "{}") pre.textContent = argsText;
+  if (argsText && (native || argsText !== "{}")) pre.textContent = argsText;
   else pre.remove();
   const deny = q<HTMLButtonElement>(".deny");
   const allow = q<HTMLButtonElement>(".allow");
   deny.textContent = s.deny;
-  allow.textContent = s.allow;
+  allow.textContent = native ? s.confirmOnce : s.allow;
   if (action.sensitivity === "destructive") allow.classList.add("danger");
 
   return new Promise<boolean>((resolve) => {
@@ -68,7 +77,19 @@ export function showConfirmDialog(
     if (signal?.aborted) return finish(false);
     signal?.addEventListener("abort", onAbort, { once: true });
     deny.addEventListener("click", () => finish(false));
-    allow.addEventListener("click", () => finish(true));
+    // Retain the exact nodes shown to the visitor so that replacing a visible
+    // explanation with a hidden copy cannot preserve the approval.
+    const details = native
+      ? [allow, deny, pre, q("code"), sens, q(".confirm-text"), q(".confirm-effect")].map(node => ({ node, text: node.textContent }))
+      : [];
+    allow.addEventListener("click", event => {
+      // Only a real visitor gesture can approve this exact visible request.
+      // The existing manual Page Action confirmation contract is unchanged.
+      if (native && (!event.isTrusted || document.hidden || signal?.aborted ||
+          details.some(({ node, text }) => !node.isConnected || !backdrop.contains(node) || node.textContent !== text ||
+            !node.checkVisibility?.({ opacityProperty: true, visibilityProperty: true })))) return finish(false);
+      finish(true);
+    });
     backdrop.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
         ev.preventDefault();

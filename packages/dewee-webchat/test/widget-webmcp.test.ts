@@ -5,6 +5,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { defineDeweeChat, type DeweeChatElement, type WebMcpOptions } from "../src/index";
 import * as dialog from "../src/widget/confirm-dialog";
 import type { WebMcpEvent, WebMcpPolicy } from "../src/webmcp-policy";
+import { WebMcpTurn } from "../src/actions/webmcp";
+import { ApiClient } from "../src/widget/api-client";
 import { parseActionResults } from "../src/actions/directives";
 
 const schema = { type: "object", properties: { sku: { type: "string", enum: ["G0"] } }, required: ["sku"], additionalProperties: false };
@@ -96,9 +98,9 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-function widget(webMcp: WebMcpOptions | false = options()): DeweeChatElement {
+function widget(webMcp: WebMcpOptions | false = options(), target = endpoint): DeweeChatElement {
   const chat = document.createElement("dewee-chat");
-  chat.configure({ mode: "inline", persist: false, webMcp, endpoint });
+  chat.configure({ mode: "inline", persist: false, webMcp, endpoint: target });
   chat.addEventListener("dewee:action", e => actions.push((e as CustomEvent).detail));
   document.body.append(chat);
   return chat;
@@ -133,6 +135,43 @@ describe("Website Chat WebMCP", () => {
     await widget({ ...options(), [field]: "wrong" }).send("check");
     expect(browser.getTools).not.toHaveBeenCalled();
     expect(turns[0].actions).toBeUndefined();
+  });
+
+  const base = "https://chat.example/api/public/webchat";
+  const hosted = base + "/hosted/wci_abcdefghijklmnopqrstuvwxyz";
+  it.each([
+    [hosted, "hosted", true],
+    [hosted + "/", "hosted", true],
+    [hosted, "ccp", false],
+    [base + "/hosted", "ccp", false],
+    [base + "/hosted/", "ccp", false],
+    [base + "/hosted/wci_short", "hosted", false],
+    [base + "/hosted%2Fwci_abcdefghijklmnopqrstuvwxyz", "ccp", false],
+    [hosted + "%0A", "ccp", false],
+    [hosted + "%0D", "ccp", false],
+    [base + "%5Chosted/bad", "ccp", false],
+    [base + "//hosted/bad", "ccp", false],
+    [hosted + "/extra", "hosted", false],
+    [hosted + "//", "hosted", false],
+    [base + "/v1/wci_abcdefghijklmnopqrstuvwxyz", "ccp", false],
+    [base + "/hosted-preview", "ccp", true],
+    [endpoint, "hosted", false],
+  ] as const)("checks the endpoint %s for %s without interrupting chat", async (target, transport, allowed) => {
+    await widget({ ...options(), endpoint: target, transport }, target).send("check");
+    expect(turns.length).toBeGreaterThan(0);
+    expect(browser.executeTool).toHaveBeenCalledTimes(Number(allowed));
+    if (!allowed) {
+      expect(browser.getTools).not.toHaveBeenCalled();
+      expect(policies).toBe(0);
+      expect(turns[0].actions).toBeUndefined();
+    }
+  });
+
+  it.each(["?", "#"])("rejects an empty URL suffix %s before discovery", suffix => {
+    const target = hosted + suffix;
+    const pin = { ...options(), endpoint: target, transport: "hosted" as const };
+    expect(WebMcpTurn.open(pin, target, pin.agent, new ApiClient({ endpoint: target }), () => true)).toBeUndefined();
+    expect(browser.getTools).not.toHaveBeenCalled();
   });
 
   it.each(["agent", "conversationId", "missing"] as const)("requires a matching start frame (%s)", async field => {

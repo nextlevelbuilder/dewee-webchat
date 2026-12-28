@@ -242,7 +242,7 @@ export CHAT_TRANSPORT=ccp
 export CHAT_ENDPOINT=http://127.0.0.1:18783/api/dewee
 node examples/webmcp-g0/run.mjs --adapter --esm --native --guided
 node examples/webmcp-g0/run.mjs --adapter --native --guided --invalidate
-node examples/webmcp-g0/run.mjs --adapter --guided --example
+node examples/webmcp-g0/run.mjs --adapter --guided
 
 # Use the actual public hosted URL for your test integration.
 export CHAT_TRANSPORT=hosted
@@ -257,7 +257,10 @@ restore. Revocation must refresh the manifest on the next ordinary turn. `--inva
 changes the route just before a live invocation and expects zero handler calls and
 zero hidden results. The unflagged test requires the manual action. `--guided` and
 `--example` explain the action format to a small model without giving it the answer.
-Remove them to measure your agent's unaided behavior.
+Remove them to measure your agent's unaided behavior. On the unflagged browser
+the manual lookup passed with `--guided` alone. Two attempts with the extra
+`--example` repeated a result fence despite returning the right count. Neither
+attempt repeated execution.
 
 ## Confirmations and revocation in Chrome
 

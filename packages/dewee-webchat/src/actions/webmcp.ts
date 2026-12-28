@@ -175,11 +175,16 @@ export class WebMcpTurn {
           !agent || agent !== options.agent || !endpoint || endpoint !== options.endpoint ||
           !Array.isArray(options.tools) || !options.tools.length || options.tools.length > ACTION_LIMITS.maxActions) return;
       const url = new URL(endpoint, document.baseURI);
-      if (url.username || url.password || url.search || url.hash ||
+      if (url.username || url.password || /[?#]/.test(url.href) ||
           (url.protocol !== "https:" && !(url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)))) return;
-      const hosted = /^\/api\/public\/webchat\/hosted\/wci_[a-z2-7]{26}\/?$/.test(url.pathname);
-      if (options.transport !== (hosted ? "hosted" : "ccp") ||
-          (!hosted && url.pathname.startsWith("/api/public/webchat/hosted/"))) return;
+      // The hosted mount has exactly one canonical browser URL per integration.
+      // Neither a malformed hosted URL nor the server-only v1 mount is a customer proxy.
+      const path = decodeURIComponent(url.pathname).replace(/[\\/]+/g, "/");
+      const reserved = /^\/api\/public\/webchat\/(?:hosted|v1)(?:\/|$)/.test(path);
+      if (reserved) {
+        if (options.transport !== "hosted" ||
+            !/^\/api\/public\/webchat\/hosted\/wci_[a-z2-7]{26}\/?$/.test(url.pathname)) return;
+      } else if (options.transport !== "ccp") return;
       const native = window as Window & { Tool?: typeof Object; ModelContext?: typeof EventTarget };
       const ctx = (document as Document & { modelContext?: ModelContext }).modelContext;
       if (!native.Tool || !native.ModelContext || !(ctx instanceof native.ModelContext) ||
